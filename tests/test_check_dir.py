@@ -1202,12 +1202,13 @@ class TestCodexTransientSubtreeExclusions:
         assert lock_guard.pretooluse(own_payload) is None
 
         # Foreign actors, look-alikes, Unicode Kelvin/fullwidth, foreign session, and key:value injection -> all denied
+        now_iso = lock_utils.created_utc_iso()
         hostile_locks = [
-            "owner: codex-cli@TESTHOST\ncreated: 2026-11-22T12:00:00Z\nexpires_after: 24h\n",
-            "owner: agy@TESTHOST\ncreated: 2026-11-22T12:00:00Z\nexpires_after: 24h\n",
-            "owner: codex@TESTHOST_LOOKALIKE\ncreated: 2026-11-22T12:00:00Z\nexpires_after: 24h\n",
-            "owner: codex@TEST\u212aOST\ncreated: 2026-11-22T12:00:00Z\nexpires_after: 24h\n",
-            "owner: codex@TESTHOST.99999999\ncreated: 2026-11-22T12:00:00Z\nexpires_after: 24h\n",
+            f"owner: codex-cli@TESTHOST\ncreated: {now_iso}\nexpires_after: 24h\n",
+            f"owner: agy@TESTHOST\ncreated: {now_iso}\nexpires_after: 24h\n",
+            f"owner: codex@TESTHOST_LOOKALIKE\ncreated: {now_iso}\nexpires_after: 24h\n",
+            f"owner: codex@TEST\u212aOST\ncreated: {now_iso}\nexpires_after: 24h\n",
+            f"owner: codex@TESTHOST.99999999\ncreated: {now_iso}\nexpires_after: 24h\n",
             "owner: codex@TESTHOST.11111111\r\nowner: foreign@OTHERHOST\ncreated: invalid-ts\n",
             "LOCK.user.agy@OTHERHOST\npurpose: header without colon\n",
         ]
