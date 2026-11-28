@@ -7,6 +7,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### lock_scan --check-dir: in-tree directory links (T-20261128-909000315)
+
+- A directory junction/symlink whose resolved target is a strict descendant of the scanned tree no longer ends the walk
+  with `directory-redirect`: the target is walked as a real directory anyway. Still fail-closed: targets outside the
+  tree, targets that are an ancestor of the link (cycle), and targets inside a subtree the walk excludes (an excluded
+  directory name or an excluded `(parent, child)` pair, e.g. `repo/vendor -> repo/node_modules/pkg`), because a lock
+  there would stay unseen. Cause: the Codex plugin manager creates
+  `.codex/plugins/cache/openai-bundled/chrome/latest -> <version>` on every update.
+- Specification (`LOCK-SYSTEM.md`, `LOCK-SYSTEM_de.md`): the directory-link rule is updated accordingly.
+
 ### Twin resolution: portable macOS/Windows repo locator (#52, T-20261112-664316950)
 
 - Platform-specific `local_locator` resolution in `pure-locking/lock_utils.py` (`windows_default` on Windows,

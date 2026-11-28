@@ -151,7 +151,11 @@ außerhalb des Bereichs sperren mit Exit 1 und JSON `error: invalid-descendant-l
 Ohne dieses Feld bleibt der Standard unverändert. Ein symbolischer Link auf eine durch stabile Metadaten
 bestätigte reguläre Datei wird nicht als Verzeichnis durchlaufen und macht die
 Suche nicht allein unvollständig. Sperrmarker einschließlich Datei-Links prüft
-weiterhin der Lock-Reader. Verzeichnislinks, kaputte oder unlesbare Links,
+weiterhin der Lock-Reader. Ein Verzeichnislink, dessen aufgelöstes Ziel ein echter
+Nachfahre des geprüften Baums ist, wird übersprungen, weil dieses Ziel ohnehin als
+echtes Verzeichnis durchlaufen wird; das gilt nicht, wenn das Ziel in einem vom
+Durchlauf ausgeschlossenen Teilbaum liegt, ein Vorfahr des Links ist oder außerhalb
+des Baums liegt. Alle anderen Verzeichnislinks, kaputte oder unlesbare Links,
 wechselnde Ziele und Spezialdateiziele bleiben unbestimmt. Die Prüfung von
 Umleitungen im Abfragepfad und seinen Vorfahren bleibt unverändert. Bei
 Limitüberschreitung oder nicht sicher prüfbarem

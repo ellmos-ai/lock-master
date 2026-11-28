@@ -718,6 +718,58 @@ class TestExplicitProtectedPaths:
                 assert lock_scan._is_directory_redirect(link)
                 os.rmdir(link)
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows junction contract")
+    def test_in_tree_sibling_junction_is_complete_and_still_sees_locks(self, tmp_path, capsys):
+        # Plugin-cache pattern: <cache>/latest -> <cache>/<version> (sibling inside the tree).
+        cache = tmp_path / "repo" / "cache"
+        version = cache / "1.2.3"
+        (version / "pkg").mkdir(parents=True)
+        link = cache / "latest"
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(version)],
+                                capture_output=True, text=True, errors="replace", timeout=10)
+        assert result.returncode == 0, result.stderr
+        try:
+            assert lock_scan._is_directory_redirect(link)
+            assert _check_dir(tmp_path / "repo", True, False) == 0
+            assert json.loads(capsys.readouterr().out)["descendants_complete"] is True
+            # The target is still walked as a real directory: a lock there blocks the root.
+            assert lock_create.main([str(version), "--scope", "inner", "--path",
+                                     "pkg", "--no-contest"]) == 0
+            capsys.readouterr()
+            assert _check_dir(tmp_path / "repo", True, False) == 1
+            payload = json.loads(capsys.readouterr().out)
+            assert any(row["path"].endswith("LOCK.inner.txt") for row in payload["locks"])
+        finally:
+            assert link.parent.resolve().is_relative_to(tmp_path.resolve())
+            os.rmdir(link)
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows junction contract")
+    @pytest.mark.parametrize("root_name, target_rel", [
+        ("repo", ("node_modules", "pkg")),  # globally excluded directory name
+        (".codex", ("tmp", "x")),           # excluded (parent, child) pair
+        ("repo", ("src", "node_modules", "pkg")),  # excluded component deeper in the path
+    ])
+    def test_in_tree_junction_into_excluded_subtree_stays_fail_closed(
+            self, root_name, target_rel, tmp_path, capsys):
+        # The walk never enters excluded subtrees, so a link INTO one hides a lock there:
+        # it must stay `directory-redirect`, exactly as without the in-tree allowance.
+        root = tmp_path / root_name
+        target = root.joinpath(*target_rel)
+        target.mkdir(parents=True)
+        (target / "LOCK.txt").write_text("owner: other@HOST\n", encoding="utf-8")
+        link = root / "alias"
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                                capture_output=True, text=True, errors="replace", timeout=10)
+        assert result.returncode == 0, result.stderr
+        try:
+            assert _check_dir(root, True, False) == 1
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["descendants_complete"] is False
+            assert payload["undetermined_reason"] == "directory-redirect"
+        finally:
+            assert link.parent.resolve().is_relative_to(tmp_path.resolve())
+            os.rmdir(link)
+
     def test_nested_lock_blocks_root_but_not_sibling(self, tmp_path, capsys):
         (tmp_path / "tests").mkdir()
         (tmp_path / "installer").mkdir()
