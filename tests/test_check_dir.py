@@ -718,6 +718,31 @@ class TestExplicitProtectedPaths:
                 assert lock_scan._is_directory_redirect(link)
                 os.rmdir(link)
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows junction contract")
+    def test_in_tree_sibling_junction_is_complete_and_still_sees_locks(self, tmp_path, capsys):
+        # Plugin-cache pattern: <cache>/latest -> <cache>/<version> (sibling inside the tree).
+        cache = tmp_path / "repo" / "cache"
+        version = cache / "1.2.3"
+        (version / "pkg").mkdir(parents=True)
+        link = cache / "latest"
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(version)],
+                                capture_output=True, text=True, errors="replace", timeout=10)
+        assert result.returncode == 0, result.stderr
+        try:
+            assert lock_scan._is_directory_redirect(link)
+            assert _check_dir(tmp_path / "repo", True, False) == 0
+            assert json.loads(capsys.readouterr().out)["descendants_complete"] is True
+            # The target is still walked as a real directory: a lock there blocks the root.
+            assert lock_create.main([str(version), "--scope", "inner", "--path",
+                                     "pkg", "--no-contest"]) == 0
+            capsys.readouterr()
+            assert _check_dir(tmp_path / "repo", True, False) == 1
+            payload = json.loads(capsys.readouterr().out)
+            assert any(row["path"].endswith("LOCK.inner.txt") for row in payload["locks"])
+        finally:
+            assert link.parent.resolve().is_relative_to(tmp_path.resolve())
+            os.rmdir(link)
+
     def test_nested_lock_blocks_root_but_not_sibling(self, tmp_path, capsys):
         (tmp_path / "tests").mkdir()
         (tmp_path / "installer").mkdir()
@@ -1085,6 +1110,20 @@ class TestCodexTransientSubtreeExclusions:
             "roots": [{"path": str(tmp_path)}, {"path": str(codex_dir)}],
         }
         assert lock_scan.collect_locks(cfg) == []
+
+    @pytest.mark.parametrize("sub", ["plugins", ".tmp", "artifacts"])
+    def test_codex_plugins_tmp_artifacts_are_skipped_siblings_still_block(self, sub, tmp_path, capsys):
+        codex_dir = tmp_path / ".codex"
+        skipped = codex_dir / sub / "inner"
+        skipped.mkdir(parents=True)
+        (skipped / "LOCK.user.txt").write_text("owner: user\nremovable_by: user\n", encoding="utf-8")
+        assert _check_dir(codex_dir, as_json=True, strict=False) == 0
+        assert json.loads(capsys.readouterr().out)["descendants_complete"] is True
+        # The same name outside .codex stays a normal, blocking directory.
+        plain = tmp_path / sub / "inner"
+        plain.mkdir(parents=True)
+        (plain / "LOCK.user.txt").write_text("owner: user\nremovable_by: user\n", encoding="utf-8")
+        assert _check_dir(tmp_path, as_json=True, strict=False) == 1
 
     def test_codex_case_variants_and_descendant_budget_not_consumed(self, tmp_path, monkeypatch, capsys):
         codex_upper = tmp_path / ".CODEX"

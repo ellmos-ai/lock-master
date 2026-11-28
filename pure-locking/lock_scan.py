@@ -81,6 +81,11 @@ EXCLUDED_PARENT_CHILD_DIRS = frozenset({
     (".codex", "tmp"),
     (".codex", "sessions"),
     (".codex", "archived_sessions"),
+    # Third-party plugin cache, hidden app temp and agent worker output (fixture
+    # trees with synthetic LOCK files): ~50k directories, no governance locks.
+    (".codex", "plugins"),
+    (".codex", ".tmp"),
+    (".codex", "artifacts"),
 })
 
 
@@ -230,6 +235,22 @@ def _verified_regular_file_link(path: Path) -> bool:
             and first.st_dev == last.st_dev and first.st_ino == last.st_ino)
 
 
+def _redirect_stays_in_tree(link: Path, root: Path) -> bool:
+    """True if a directory link only re-enters the scanned tree below itself.
+
+    Such a link (e.g. ``latest`` -> sibling ``26.1.2`` in a plugin cache) hides
+    nothing: its target is walked as a real directory anyway. A target outside
+    the tree, or an ancestor of the link (cycle), stays fail-closed.
+    """
+    try:
+        dest = link.resolve(strict=True)
+        home = link.parent.resolve(strict=True)
+        return (dest.is_dir() and root in dest.parents
+                and dest != home and dest not in home.parents)
+    except (OSError, RuntimeError):
+        return False
+
+
 def _descendant_locks(target: Path, now: datetime, limit: int | None = None,
                       time_limit: float | None = None) -> DescendantResult:
     """Find nested locks for a subtree query, with a fail-closed work bound and time limit.
@@ -246,6 +267,10 @@ def _descendant_locks(target: Path, now: datetime, limit: int | None = None,
     start_time = time.monotonic()
     pending = [target]
     visited = 0
+    try:
+        root = target.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return DescendantResult(hits, False, "unreadable-directory")
     while pending:
         if time_limit is not None and (time.monotonic() - start_time) > time_limit:
             return DescendantResult(hits, False, "walk-timeout")
@@ -263,7 +288,8 @@ def _descendant_locks(target: Path, now: datetime, limit: int | None = None,
                     try:
                         child_path = Path(entry.path)
                         if _is_directory_redirect(child_path):
-                            if _verified_regular_file_link(child_path):
+                            if (_verified_regular_file_link(child_path)
+                                    or _redirect_stays_in_tree(child_path, root)):
                                 continue
                             return DescendantResult(hits, False, "directory-redirect")
                         if entry.is_dir():
