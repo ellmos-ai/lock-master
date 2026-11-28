@@ -81,11 +81,6 @@ EXCLUDED_PARENT_CHILD_DIRS = frozenset({
     (".codex", "tmp"),
     (".codex", "sessions"),
     (".codex", "archived_sessions"),
-    # Third-party plugin cache, hidden app temp and agent worker output (fixture
-    # trees with synthetic LOCK files): ~50k directories, no governance locks.
-    (".codex", "plugins"),
-    (".codex", ".tmp"),
-    (".codex", "artifacts"),
 })
 
 
@@ -240,14 +235,24 @@ def _redirect_stays_in_tree(link: Path, root: Path) -> bool:
 
     Such a link (e.g. ``latest`` -> sibling ``26.1.2`` in a plugin cache) hides
     nothing: its target is walked as a real directory anyway. A target outside
-    the tree, or an ancestor of the link (cycle), stays fail-closed.
+    the tree, an ancestor of the link (cycle), or anything inside a subtree the
+    walk excludes (never entered, so a lock there would stay hidden) stays
+    fail-closed.
     """
     try:
         dest = link.resolve(strict=True)
         home = link.parent.resolve(strict=True)
-        return (dest.is_dir() and root in dest.parents
-                and dest != home and dest not in home.parents)
-    except (OSError, RuntimeError):
+        if not (dest.is_dir() and root in dest.parents
+                and dest != home and dest not in home.parents):
+            return False
+        parent_name = _dir_basename(root)
+        for part in dest.relative_to(root).parts:
+            if (part.casefold() in CHECK_DIR_EXCLUDED_DESCENDANT_DIRS
+                    or _is_excluded_child_dir(parent_name, part)):
+                return False
+            parent_name = part
+        return True
+    except (OSError, RuntimeError, ValueError):
         return False
 
 

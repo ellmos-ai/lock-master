@@ -163,7 +163,11 @@ silently fall back. Without this field the default remains unchanged. When
 an encountered symbolic link is confirmed by stable metadata to point to a
 regular file, it is not traversed and does not itself make the directory scan
 incomplete. Lock marker files, including file links, are still inspected by
-the lock reader. Directory links, broken or unreadable links, changing targets
+the lock reader. A directory link whose resolved target is a strict descendant
+of the scanned tree is skipped, because that target is walked as a real
+directory anyway; this does not apply when the target lies inside a subtree the
+walk excludes, is an ancestor of the link, or lies outside the tree. All other
+directory links, broken or unreadable links, changing targets
 and special-file targets remain undetermined. Query-path and ancestor redirect
 checks are unchanged. When the bound is reached or a linked directory cannot
 be checked, the result is

@@ -7,15 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### lock_scan --check-dir: in-tree directory links and Codex plugin cache (T-20261128-909000315)
+### lock_scan --check-dir: in-tree directory links (T-20261128-909000315)
 
-- A directory junction/symlink whose resolved target is a strict descendant of the scanned tree (and not an ancestor of
-  the link, i.e. no cycle) no longer ends the walk with `directory-redirect`: the target is walked as a real directory
-  anyway. Links leaving the tree or pointing back to an ancestor stay fail-closed. Cause: the Codex plugin manager
-  creates `.codex/plugins/cache/openai-bundled/chrome/latest -> <version>` on every update, which made
-  `--check-dir ~/.codex` exit 1 permanently.
-- `EXCLUDED_PARENT_CHILD_DIRS` additionally skips `.codex/{plugins,.tmp,artifacts}` (third-party cache, app temp, agent
-  worker output with synthetic fixture locks; ~50k directories). Same-named directories elsewhere still block.
+- A directory junction/symlink whose resolved target is a strict descendant of the scanned tree no longer ends the walk
+  with `directory-redirect`: the target is walked as a real directory anyway. Still fail-closed: targets outside the
+  tree, targets that are an ancestor of the link (cycle), and targets inside a subtree the walk excludes (an excluded
+  directory name or an excluded `(parent, child)` pair, e.g. `repo/vendor -> repo/node_modules/pkg`), because a lock
+  there would stay unseen. Cause: the Codex plugin manager creates
+  `.codex/plugins/cache/openai-bundled/chrome/latest -> <version>` on every update.
+- Specification (`LOCK-SYSTEM.md`, `LOCK-SYSTEM_de.md`): the directory-link rule is updated accordingly.
 
 ### Twin resolution: portable macOS/Windows repo locator (#52, T-20261112-664316950)
 
