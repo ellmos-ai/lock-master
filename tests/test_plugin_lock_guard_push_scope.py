@@ -205,7 +205,8 @@ def test_a_push_of_the_current_branch_is_read_from_head(project, repos):
     clone, _ = repos
     scoped(clone)
     commit(clone, "docs/free.md")
-    assert not denied(bash(f"cd {clone.as_posix()} && git push origin", project))
+    # review: without a refspec push.default/remote.<r>.push/mirror decide what goes -- not determinable, blocked
+    assert denied(bash(f"cd {clone.as_posix()} && git push origin", project))
     assert not denied(bash(f"cd {clone.as_posix()} && git push -u origin HEAD", project))
     commit(clone, TASK, "t")
     assert denied(bash(f"cd {clone.as_posix()} && git push origin", project))
@@ -218,7 +219,8 @@ def test_pushed_files_reads_the_commits_a_push_would_publish(project, repos):
     commit(clone, "sub/b.py")
     assert lock_guard.pushed_files(clone, ["origin", "feat"]) == {"a.py", "sub/b.py"}
     assert lock_guard.pushed_files(clone, ["origin", f"{a}:refs/heads/x"]) == {"a.py"}
-    assert lock_guard.pushed_files(clone, ["-u", "origin"]) == {"a.py", "sub/b.py"}
+    assert lock_guard.pushed_files(clone, ["-u", "origin"]) is None  # review: no refspec
+    assert lock_guard.pushed_files(clone, ["-u", "origin", "HEAD"]) == {"a.py", "sub/b.py"}
     assert lock_guard.pushed_files(clone, ["origin", "--force"]) is None
     assert lock_guard.pushed_files(clone, ["origin", "nosuchref"]) is None
     assert lock_guard.pushed_files(clone, None) is None and lock_guard.pushed_files(clone, []) is None
