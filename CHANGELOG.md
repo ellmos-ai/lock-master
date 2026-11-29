@@ -7,6 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Twin resolution: overlay repositories (T-20261129-886198781)
+
+- A clone whose repository is listed in the `overlays[]` of a mirror's `REPO.pointer.json` now has that mirror
+  as its twin (`build_twin_index` indexes the overlay's repo name, `twin_dirs_for_path` accepts it). Before, such a
+  clone (for example `skills-maintainer-private`, overlay of `.SKILLS`) was `index-unmapped`, so `--check-dir` could
+  never answer. Only a well-formed `repo_id` creates a twin; a missing, empty or malformed `overlays[]`, or one that
+  names another repository, stays `index-unmapped` (undetermined, never free). The twin is effective once the
+  mirror's pointer declares `overlays[]` and the index is rebuilt (`lock_scan.py --write-cache`).
+
 ### Plugin guard: tighter push checks (T-20261129-917733573)
 
 - Only tightenings and read-only git calls. Three relaxations that were first part of this change (variables and

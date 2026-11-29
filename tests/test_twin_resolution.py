@@ -584,6 +584,100 @@ def test_build_twin_index_ignores_worktrees_and_clones_under_clone_roots(tmp_pat
 
 
 
+# ---------------------------------------------------------------- Overlay-Zwilling (T-20261129-886198781)
+# Ein Spiegel darf per `overlays[]` ein zweites Repo additiv tragen
+# (REPO-POINTER-SCHEMA.md). Der Klon dieses Overlay-Repos hat den Spiegel zum
+# Zwilling. Abgeleitet wird das aus dem Pointer, nicht von Hand deklariert.
+# Sicherheitsrichtung: ein fehlendes oder kaputtes overlays[] darf nie "frei"
+# ergeben, sondern bleibt "index-unmapped" (UNBESTIMMT).
+
+def _overlay_setup(tmp_path, overlays):
+    repos_root = tmp_path / "repos"
+    mirror = tmp_path / "onedrive" / "base-mirror"
+    base_clone = repos_root / "base-repo"
+    overlay_clone = repos_root / "overlay-repo"
+    for d in (base_clone, overlay_clone, mirror):
+        d.mkdir(parents=True)
+    pointer = json.loads(_pointer("base-repo", base_clone))
+    if overlays is not None:
+        pointer["overlays"] = overlays
+    (mirror / lock_utils.REPO_POINTER_NAME).write_text(json.dumps(pointer), encoding="utf-8")
+    index_path = tmp_path / "TWIN-INDEX.json"
+    cfg = {"clone_roots": [str(repos_root)], "index_path": str(index_path)}
+    index_path.write_text(json.dumps(lock_utils.build_twin_index([mirror], cfg)), encoding="utf-8")
+    return base_clone, overlay_clone, mirror, cfg
+
+
+_OVERLAY_OK = {"repo_id": "ellmos-ai/overlay-repo", "rule": "source-minus-base"}
+
+
+def test_overlay_clone_resolves_to_the_mirror_and_sees_its_lock(tmp_path):
+    base_clone, overlay_clone, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+    (overlay_clone / "sub").mkdir()
+    for target in (overlay_clone, overlay_clone / "sub"):
+        dirs, status = lock_utils.twin_dirs_for_path(target, cfg)
+        assert status == "ok", status
+        assert mirror.resolve() in [Path(d).resolve() for d in dirs], dirs
+        assert any(lock_utils.active_locks(Path(d)) for d in dirs), "mirror lock invisible"
+    # the base clone keeps resolving to the same mirror
+    dirs, status = lock_utils.twin_dirs_for_path(base_clone, cfg)
+    assert status == "ok" and [Path(d).resolve() for d in dirs] == [mirror.resolve()]
+
+
+def test_overlay_without_or_with_broken_overlays_stays_unmapped(tmp_path):
+    broken = (
+        None,                                              # not declared at all
+        [],                                                # empty
+        "overlay-repo",                                    # not a list
+        [None, 7, {"rule": "source-minus-base"}],          # no usable repo_id
+        [{"repo_id": 5}],                                  # repo_id not a string
+        [{"repo_id": "ellmos-ai/another-repo"}],           # names a different repo
+        [{"repo_id": "ellmos-ai/"}],                       # empty tail
+    )
+    for i, overlays in enumerate(broken):
+        sub = tmp_path / f"case{i}"
+        sub.mkdir()
+        _, overlay_clone, mirror, cfg = _overlay_setup(sub, overlays)
+        (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+        assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unmapped"), overlays
+
+
+def test_overlay_name_does_not_make_a_foreign_hit_acceptable(tmp_path):
+    # A second pointer claims the base clone's path. The overlay shortcut must
+    # not let the name hit of a non-overlay mirror pass the identity check.
+    base_clone, overlay_clone, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    other = tmp_path / "onedrive" / "other-mirror"
+    other.mkdir()
+    (other / lock_utils.REPO_POINTER_NAME).write_text(
+        _pointer("overlay-repo", tmp_path / "repos" / "elsewhere"), encoding="utf-8")
+    index = lock_utils.build_twin_index([mirror, other], cfg)
+    Path(cfg["index_path"]).write_text(json.dumps(index), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unresolved")
+
+
+def test_overlay_check_dir_end_to_end(tmp_path):
+    _, overlay_clone, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    roots = tmp_path / "lock_roots.json"
+    roots.write_text(json.dumps({
+        "default_max_depth": 4, "shallow_depth": 2, "skip_dirs": [],
+        "roots": [{"path": str(tmp_path / "repos")}, {"path": str(tmp_path / "onedrive")}],
+        "twin_resolution": cfg,
+    }), encoding="utf-8")
+
+    def check_dir():
+        res = subprocess.run(
+            [sys.executable, str(CODE_DIR / "lock_scan.py"), "--check-dir", str(overlay_clone),
+             "--roots-file", str(roots), "--json"], capture_output=True, text=True)
+        return res.returncode, json.loads(res.stdout)
+
+    rc, payload = check_dir()
+    assert rc == 0 and payload["twin_status"] == "ok", (rc, payload)
+    (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+    rc, payload = check_dir()
+    assert rc == 1 and payload["locks"], (rc, payload)
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
