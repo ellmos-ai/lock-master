@@ -215,30 +215,24 @@ def test_K3_other_remote_without_tracking_refs_sees_the_whole_history(project, r
     assert denied(bash(f"git -C {clone.as_posix()} push fork {free}:refs/heads/b", project))
 
 
-def test_K4_new_branch_with_only_free_commits_passes(project, repos):
+def test_K4_new_branch_with_only_free_commits_stays_blocked(project, repos):
     clone, _ = repos
     scoped(clone)
-    free = commit(clone, "docs/f.md")
-    assert not denied(bash(f"git -C {clone.as_posix()} push origin {free}:refs/heads/brand-new", project))
+    free = commit(clone, "docs/f.md")  # a scoped lock blocks every push from its repository, as on main
+    assert denied(bash(f"git -C {clone.as_posix()} push origin {free}:refs/heads/brand-new", project))
 
 
-# --- P: controls for the review patch (forms the patch must keep resolving / refuse) ------------------------------
+# --- P: variables and script text in push lines stay unresolved (the relaxations are deferred, T-20261129-540562732) --
 
-@pytest.mark.parametrize("cmd, resolves", [
-    ("SHA=$(git rev-parse --verify HEAD); git push origin $SHA:refs/heads/b", True),
-    ("SHA=abc123; git push origin $SHA:refs/heads/b", True),
-    ("git push origin $(git rev-parse HEAD):refs/heads/b", True),
-    ("X=--receive-pack=./evil.sh; git push $X ../bare HEAD:refs/heads/b", False),
-    ("git push origin $(git rev-parse --receive-pack=./evil.sh) HEAD:refs/heads/b", False),
-    ("git push origin $(echo HEAD):refs/heads/b", False),
+@pytest.mark.parametrize("cmd", [
+    "SHA=$(git rev-parse --verify HEAD); git push origin $SHA:refs/heads/b",
+    "SHA=abc123; git push origin $SHA:refs/heads/b",
+    "git push origin $(git rev-parse HEAD):refs/heads/b",
+    "X=--receive-pack=./evil.sh; git push $X ../bare HEAD:refs/heads/b",
+    "git push origin $(git rev-parse --receive-pack=./evil.sh) HEAD:refs/heads/b",
+    "git push origin $(echo HEAD):refs/heads/b",
+    'python t.py --body "git push kaputt"', 'python t.py --verlauf="kein git push"',
+    'python t.py "git push origin main"', "python t.py git push origin main",
 ])
-def test_P1_variables_in_push_arguments(project, cmd, resolves):
-    assert (lock_guard.push_dirs(cmd, project) == [project.resolve()]) is resolves, cmd
-
-
-@pytest.mark.parametrize("cmd, checked", [
-    ('python t.py --body "git push kaputt"', False), ('python t.py --verlauf="kein git push"', False),
-    ('python t.py "git push origin main"', True), ("python t.py git push origin main", True),
-])
-def test_P2_only_text_option_values_of_a_script_are_data(project, cmd, checked):
-    assert (lock_guard.push_dirs(cmd, project) == [UNRESOLVED]) is checked, cmd
+def test_P_variables_and_script_text_stay_unresolved(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd

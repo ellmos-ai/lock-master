@@ -7,27 +7,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Plugin guard: push resolution and protected_paths scope (T-20261129-917733573)
+### Plugin guard: tighter push checks (T-20261129-917733573)
 
-- A variable or `$(...)` in a push argument (`SHA=$(git rev-parse HEAD); git push origin $SHA:refs/heads/x`,
-  `$(git rev-parse HEAD):...`) no longer makes the repository unresolvable, nor does a separate `SHA=...;` assignment
-  (not `GIT_*`, `PATH`, `HOME`, `CDPATH` ...). The variable must be set by the same line to a safe value: `$_`,
-  `${IFS}`, `${X:=...}` and environment variables can carry or split into `--receive-pack` and stay refused, as do
-  variables in `-C`/`cd`/the subcommand, options and words that mention push, an expansion that starts with `-`; text
-  a `$(...)` mentions is checked as before.
-- Text about a push in the arguments of `python <script>.py` (e.g. `ticket_writer.py --body`, `ticket_note.py
-  --verlauf`) is data, as are the read-only git calls `worktree`, `rev-parse`, `rev-list`, `merge-base` (a branch
-  named `...-push-...`). `python -c/-m/-` (also spelled `"-c<code>#.py"`), a script whose name says push, and any line
-  that also writes a file or runs text through an interpreter stay checked.
-- A foreign lock with `paths_version: 1` and `protected_paths` covers a push only when the commits it publishes touch a
-  protected path (`git log --name-only <tips> --not --remotes=<remote>`; the main clone's paths count for a worktree).
-  Whole-directory, user, until and condition locks, `git push` without a remote, `--force`/`--all`/`--tags`/`--delete`,
-  delete/pattern refspecs, variables and refs that do not resolve stay blocking, as do a line that writes a file
-  before the push (`echo <sha> > .git/refs/heads/x`), a source that is neither an object id nor a ref name
-  (`HEAD~1`, or `X` when a root ref `.git/X` shadows the branch `X` for rev-parse) and more than 4 refspecs. `log.diffMerges` is pinned (`off` hid a merge's own
-  change); the files are computed once per push within a 12 s budget for all git calls (the hook times out at 20 s).
-  Known limit: local remote-tracking refs are trusted, one that is ahead of the remote (update-ref, a rewound remote,
-  a deleted branch never pruned) hides the files it reaches.
+- Only tightenings and read-only git calls. Three relaxations that were first part of this change (variables and
+  `$(...)` in a push refspec, text about a push in `python script.py --body/--verlauf` arguments, and a foreign lock
+  with `protected_paths` covering only a push that publishes a protected file) were taken out again: three
+  adversarial review rounds kept finding new ways past a lock for each of them. They are deferred in
+  T-20261129-540562732; all three behave as on main (the push line stays unresolved, a scoped lock blocks every push).
+- The git calls `worktree`, `rev-parse`, `rev-list` and `merge-base` are data, not a push (a branch named
+  `...-push-...`). `--output` turns a data git call such as `git log` into a writing one, which
+  can create a script a later line runs.
+- `${X=v}` and `${X:=v}` count as an unsafe assignment: they set a variable behind the check's back.
+- A push from a subfolder of a repository also reads the locks of the repository root (it publishes the whole
+  repository). Known and unchanged: a lock in a subfolder is not seen from a push at the root (xfail, T-20261129-687603671).
 - Not changed: the plugin hook (matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`, `targets()` reads `Bash` only) does
   not see PowerShell tool calls, so a foreign-lock push through PowerShell is not checked by it. The standalone guard
   `reference/lock_push_guard.py` (settings matcher `Bash|PowerShell`) does read them, for `LOCK.user*`/`LOCK.until*` only.
