@@ -29,7 +29,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   push, whether or not a lock was seen (`undetermined` is never free). The denial names the way out: push one branch or
   tag as a command of its own (`git push origin vX.Y.Z` instead of `--tags`). Known limit: in a tree too large to walk
   in 8 s (bach), a branch deletion or `git commit && git push` in one line is denied without any lock.
-- Known limit (follow-up ticket): the pushed paths are the commits no remote-tracking branch has; a fast-forward to a
+- Known limit (T-20261129-107563884): the pushed paths are the commits no remote-tracking branch has; a fast-forward to a
   commit already on another remote branch (L5) and a force rewind to an older commit (L6) publish no new commit and
   pass a lock below the root (xfail tests in `test_plugin_guard_review71.py`). No change against main.
 - Unchanged: locks at and above the root still block every push from the repository (a scoped lock too), see
@@ -65,9 +65,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Known limit: such a write is checked against the locks of the working directory only, so from a directory without a
   foreign lock it is not seen when it reaches a locked folder elsewhere or below (a variable `$p = 'C:/locked/a';
   Set-Content $p x`, pipeline input `gci locked | Remove-Item`, `iex`), as in Bash (xfail test).
-- Not covered, as in Bash: robocopy/xcopy, `cmd /c` and other native tools (`cmd /c g^it pu^sh` was never seen),
-  `Set-Alias`/functions that rename a write command, `Export-*`, `Invoke-WebRequest -OutFile`, `Expand-Archive`,
-  `New-Object IO.StreamWriter`, `Set-ItemProperty`, text that a script file contains (follow-up ticket). The hook guards
+- Not covered, as in Bash: robocopy/xcopy, `cmd /c` and other native tools (`cmd /c g^it pu^sh` was never seen, xfail
+  test), `Set-Alias`/functions that rename a write command, `Export-*`, `Invoke-WebRequest -OutFile`, `Expand-Archive`,
+  `New-Object IO.StreamWriter`, `Set-ItemProperty`, text that a script file contains (T-20261129-107563884). The hook guards
   against accidents, it is no sandbox.
 - The words after `push` are carried along (and whether the line could move the repository before the push) for the
   next change, which reads them.

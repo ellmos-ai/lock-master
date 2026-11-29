@@ -15,7 +15,7 @@ from tests.test_plugin_lock_guard import bash, denied, project, write_lock  # no
 from tests.test_plugin_lock_guard_push_scope import FOREIGN, TASK, commit, git, repos, scoped  # noqa: E402,F401
 
 UNRESOLVED = lock_guard.UNRESOLVED
-FOLLOW_UP = "follow-up ticket of PR #71 (L5/L6: tree diff per target ref; K2: write and push ways the guard does not see)"
+FOLLOW_UP = "T-20261129-107563884 (L5/L6: tree diff per target ref; K2: write and push ways the guard does not see)"
 
 
 def ps(cmd: str, cwd: Path) -> dict:
