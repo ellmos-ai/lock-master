@@ -43,7 +43,7 @@ def test_a_push_through_powershell_is_denied_under_a_foreign_lock(project, locke
 
 
 @pytest.mark.parametrize("cmd", [
-    "& $git push", "iex 'git push'", '. $p; git push', "Invoke-Expression $c", "pwsh -c \"git push\"",
+    "& $git push", "iex 'git push'", '. $p; git push', "pwsh -c \"git push\"",  # `iex $c` never says push: see below
     "git $sub origin main", "Write-Output 'git push' | Invoke-Expression", "Start-Process git -ArgumentList push",
     "git push || Write-Host failed", "Set-Content r.ps1 'git push'; ./r.ps1", "& (Get-Command git) push",
     "ForEach-Object { git push }", "$(git push)", "git push origin $(git rev-parse HEAD)", "git push; Pop-Location",
@@ -112,7 +112,7 @@ def test_the_sessions_own_lock_lets_it_through(project):
     "Remove-Item $(Get-Location)", "Remove-Item { 1 }", "Get-ChildItem | Remove-Item", "Get-ChildItem | rm -Force",
     "Get-ChildItem | ForEach-Object { Remove-Item $_.FullName }", "gci | % { rm $_ }", "'x' | Out-File",
     "Write-Output x > $path", "Write-Output x > (Get-Item y)", "Remove-Item ~\\a", "Remove-Item @args", "Move-Item a $b",
-    "Remove-Item a -Foo $b", "iex $cmd", "iex 'Get-Date'", "Invoke-Expression 'Get-Date'", "icm { 1 }", "Invoke-Command -ScriptBlock { 1 }",
+    "Remove-Item a -Foo $b", "iex $cmd", "Invoke-Expression $c", "iex 'Get-Date'", "Invoke-Expression 'Get-Date'", "icm { 1 }", "Invoke-Command -ScriptBlock { 1 }",
     "powershell -EncodedCommand AAAA", "pwsh -enc AAAA", "pwsh -e AAAA", "pwsh -c $x", "pwsh -c \"iex 1\"",
     "Start-Process notepad $f", "start notepad (Get-Item a)", "saps pwsh -ArgumentList '-c rm x'",
     "[IO.File]::WriteAllText($p, 'x')", "[System.IO.File]::Delete('a')", "[IO.Directory]::Move('a', 'b')",

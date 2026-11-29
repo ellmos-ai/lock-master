@@ -1419,17 +1419,19 @@ def _in_area(touched: set[str], rel_dir: str, areas: list[Path] | None) -> bool:
 
 
 def _locks_on_the_way(roots: list[Path], touched: set[str]) -> list[tuple[Path, Path]]:
-    """(root, lock file) of the active locks in the folders between each root and the files in `touched` -- the only
-    folders whose locks can cover them. No walk of the tree, so the size of the repository does not matter. A folder
-    on the way that exists but cannot be read raises (fail-closed: the hook denies on errors)."""
-    folders = {"/".join(parts[:n]) for t in touched for parts in [t.split("/")] for n in range(1, len(parts))}
+    """(root, lock file) of the active locks in the folders between each root and the paths in `touched`, and in a
+    path that is a folder itself (a submodule) -- the only folders whose locks can cover them. No walk of the tree, so
+    the size of the repository does not matter. A folder on the way that cannot be read raises (fail-closed: the hook
+    denies on errors)."""
+    folders = {"/".join(parts[:n]) for t in touched for parts in [t.split("/")] for n in range(1, len(parts) + 1)}
     found = []
     for root in roots:
         for rel in sorted(folders):
             folder = root / rel
-            if folder.is_dir():
-                with os.scandir(folder):  # active_locks() reads an unreadable folder as one without locks
-                    pass
+            if not folder.is_dir():  # a file, or a folder this checkout does not have: no lock can be in it
+                continue
+            with os.scandir(folder):  # active_locks() reads an unreadable folder as one without locks
+                pass
             found += [(root, folder / name) for name, _scope, _legacy in lu.active_locks(folder)]
     return found
 

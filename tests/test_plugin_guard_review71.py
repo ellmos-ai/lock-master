@@ -168,6 +168,17 @@ def test_a_lock_deep_on_the_way_counts_and_one_beside_it_does_not(project, repos
     assert denied(bash(push_of(clone, commit(clone, TASK, "deep")), project))
 
 
+def test_a_lock_inside_a_pushed_submodule_folder_counts(project, repos):
+    """A gitlink is a pushed path that is a folder on disk: its own lock covers it (the old walk found it too)."""
+    clone, _ = repos
+    target = git(clone, "rev-parse", "HEAD")
+    git(clone, "update-index", "--add", "--cacheinfo", f"160000,{target},vendor/sub")
+    git(clone, "commit", "-qm", "submodule pointer")
+    (clone / "vendor" / "sub").mkdir(parents=True)
+    write_lock(clone / "vendor" / "sub", "LOCK.txt", **FOREIGN)
+    assert denied(bash(push_of(clone, git(clone, "rev-parse", "HEAD")), project))
+
+
 def test_a_lock_in_a_folder_spelled_with_capitals_is_found(project, repos):
     """The paths keep git's spelling: on a case-sensitive file system a case-folded `system/` would miss `System/`."""
     clone, _ = repos
