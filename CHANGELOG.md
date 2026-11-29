@@ -7,6 +7,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: push resolution and protected_paths scope (T-20261129-917733573)
+
+- A variable or `$(...)` in a push argument (`git push origin $SHA:refs/heads/x`, `$(git rev-parse HEAD):...`) no
+  longer makes the repository unresolvable, nor does a separate `SHA=...;` assignment (not `GIT_*`, `PATH`, `HOME`,
+  `CDPATH` ...). Still refused: variables in `-C`/`cd`/the subcommand, options and words that mention push, an
+  expansion that starts with `-`; text a `$(...)` mentions is checked as before.
+- Text about a push in the arguments of `python <script>.py` (e.g. `ticket_writer.py --body`, `ticket_note.py
+  --verlauf`) is data, as are the read-only git calls `worktree`, `rev-parse`, `rev-list`, `merge-base` (a branch
+  named `...-push-...`). `python -c/-m/-`, a script whose name says push, and any line that also writes a file or runs
+  text through an interpreter stay checked.
+- A foreign lock with `paths_version: 1` and `protected_paths` covers a push only when the commits it publishes touch a
+  protected path (`git log --name-only <tips> --not --remotes=<remote>`; the main clone's paths count for a worktree).
+  Whole-directory, user, until and condition locks, `git push` without a remote, `--force`/`--all`/`--tags`/`--delete`,
+  delete/pattern refspecs, variables and refs that do not resolve stay blocking.
+- Not changed: the plugin hook (matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`, `targets()` reads `Bash` only) does
+  not see PowerShell tool calls, so a foreign-lock push through PowerShell is not checked by it. The standalone guard
+  `reference/lock_push_guard.py` (settings matcher `Bash|PowerShell`) does read them, for `LOCK.user*`/`LOCK.until*` only.
+
 ### lock_scan --check-dir: in-tree directory links (T-20261128-909000315)
 
 - A directory junction/symlink whose resolved target is a strict descendant of the scanned tree no longer ends the walk
