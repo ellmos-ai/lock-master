@@ -101,13 +101,8 @@ MENTION_NOISE = re.compile(r"\\\n|\$?['\"]|[\\`]")  # what bash removes inside a
 EDIT_OPS = {"edit", "write", "modify", "all", "*"}
 PUSH_OPS = {"push", "git-push", "publish", "all", "*"}
 UNRESOLVED = Path("<unresolved>")
-SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_./:\\@+,=-]+$")
-EXPANSION = re.compile(r"\$\(\.\.\.\)|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*")  # as the lexer leaves them
 ASSIGNING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:?=")  # the inside of ${X=v} / ${X:=v}
-PYTHON = re.compile(r"^(python|pythonw|py)(3(\.\d+)?)?$")
-PYTHON_FLAGS = re.compile(r"^-[BEIOPSbdqsuvR]+$")  # interpreter flags without a value; -X and -W take one
-# Assignments that can move a push to another repository or change how `cd`/`git` resolve (GIT_* by prefix).
-TARGET_VARIABLES = {"PATH", "HOME", "CDPATH", "PWD", "OLDPWD", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"}
+SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_./:\\@+,=-]+$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 SCP_URL = re.compile(r"^[\w.-]+@([^:/]+):(.+)$")  # git@github.com:owner/repo.git
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -522,116 +517,14 @@ def _inert(cmds: list[_Cmd]) -> bool:
                for c in cmds for kind in [_kind(c)])
 
 
-def _unsafe_argument(word: str, literal: bool) -> bool:
-    """A push argument the check cannot vouch for: a literal option or odd literal word that mentions push, or an
-    expansion that is not just a variable / `$(...)` inside SAFE_TOKEN characters and does not start with `-`."""
-    if literal:
-        return _mentions(word) and (word.startswith("-") or not SAFE_TOKEN.match(word))
-    plain = EXPANSION.sub("", word)  # no `$` left over: a glob, brace or `$'...'` word is not an expansion we know
-    return plain == word or plain.startswith("-") or not (not plain or SAFE_TOKEN.match(plain))
-
-
-SCRIPT_TEXT_OPTIONS = {"--body", "--verlauf", "--text", "--message", "--title", "--titel", "--note", "--summary",
-                       "--comment"}  # options whose value is prose for the script, never a command it runs
-REV_PARSE_FLAGS = {"--verify", "-q", "--quiet", "--short"}
-
-
-def _script_data(cmd: _Cmd, h: int) -> set[int]:
-    """Indices of words that are the VALUE of a text option of `python script.py` (`--body "..."`, `--verlauf=...`).
-    Positional arguments stay checked: `timeit.py "os.system(...)"` or `run.py git push ...` run what they get."""
-    start = _script_argument_start(cmd, h)
-    out: set[int] = set()
-    if start is None:
-        return out
-    for i in range(start, len(cmd.words)):
-        if cmd.literal[i] and cmd.words[i].split("=", 1)[0] in SCRIPT_TEXT_OPTIONS:
-            out.add(i if "=" in cmd.words[i] else i + 1)
-    return out
-
-
-def _safe_rev_parse(script: list[_Cmd]) -> bool:
-    """`$(git [-C x] rev-parse [--verify] [-q] <rev>)`: prints a commit id, never an option like --receive-pack."""
-    cmds = [c for c in script if c.words or c.redirects or c.bodies]
-    if len(cmds) != 1 or cmds[0].redirects or cmds[0].bodies or any(cmds[0].subs) or not all(cmds[0].literal):
-        return False
-    c = cmds[0]
-    h, name, sub, chain, _k = _kind(c)
-    return (h == 0 and name == "git" and chain is not None and sub is not None and c.words[sub] == "rev-parse"
-            and all(SAFE_TOKEN.match(w) and (not w.startswith("-") or w.split("=", 1)[0] in REV_PARSE_FLAGS)
-                    for w in c.words[sub + 1:]))
-
-
-def _safe_value(word: str, literal: bool, subs: list) -> bool:
-    """The value of `NAME=value` can go into a push argument: a literal SAFE_TOKEN not starting with `-`, or exactly
-    `$(git rev-parse ...)`. `X="--receive-pack=git ... $A$B"` is not (an option that runs a shell command)."""
-    value = word.split("=", 1)[1]
-    if literal:
-        return not value or (bool(SAFE_TOKEN.match(value)) and not value.startswith("-"))
-    return value == "$(...)" and len(subs) == 1 and _safe_rev_parse(subs[0])
-
-
-def _script_argument_start(cmd: _Cmd, h: int) -> int | None:
-    """Index of the first argument of `python [flags] script.py ...`, whose arguments are data for the script (a
-    `--body "...git push..."` text), None for any other command: `-c`, `-m`, `-` (stdin), a script that itself says
-    push (`do_push.py`) and anything not literal stay open to the mention check."""
-    words = cmd.words
-    if h >= len(words) or not cmd.literal[h] or not PYTHON.match(_name(words[h])):
-        return None
-    i = h + 1
-    while i < len(words) and cmd.literal[i]:
-        if words[i] in ("-X", "-W"):
-            i += 2
-        elif PYTHON_FLAGS.match(words[i]):
-            i += 1
-        else:
-            break
-    if (i < len(words) and cmd.literal[i] and not words[i].startswith("-") and words[i].lower().endswith(".py")
-            and not _mentions(words[i])):  # `-c<code>#.py` is code, not a script
-        return i + 1
-    return None
-
-
-def _plain_line(cmds: list[_Cmd]) -> bool:
-    """No command of the line writes a file or runs text through an interpreter -- only data commands, `cd`, git and
-    `python script.py ...` calls. Then a script's arguments cannot have been written into a script by this same line
-    (`python -c 'open(..).write(..)'` followed by `python t.py "git push"` is the case this keeps denied)."""
-    for cmd in cmds:
-        h, name, _sub, _chain, kind = _kind(cmd)
-        script = kind == "other" and _script_argument_start(cmd, h) is not None
-        if (any(op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-")) for op, t in cmd.redirects)
-                or (cmd.bodies and kind != "data") or name == "tee"
-                or not (script or kind in ("empty", "cd", "data", "git", "push"))
-                or not all(_plain_line(sub) for subs in cmd.subs for sub in subs)):
-            return False
-    return True
-
-
-def _plain_assignment(cmd: _Cmd) -> bool:
-    """Only `NAME=value` words, none of them GIT_*, PATH, HOME, CDPATH ... (TARGET_VARIABLES), no redirection."""
-    return bool(cmd.words) and not cmd.redirects and not cmd.bodies and all(
-        ASSIGN.match(w) and not (n := w.split("=", 1)[0].rstrip("+").upper()).startswith("GIT_")
-        and n not in TARGET_VARIABLES for w in cmd.words)
-
-
-VAR_REF = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
-
-
-def _push_target(cmd: _Cmd, h: int, sub: int, chain: list[str] | None, here: Path, top: bool, f: dict) -> Path:
+def _push_target(cmd: _Cmd, h: int, sub: int, chain: list[str] | None, here: Path, top: bool) -> Path:
     """The repository a `git ... push` pushes from, or UNRESOLVED unless it is the plain form: no assignment before
     it, only `-C` global options, literal words, no substitution or heredoc, and no further word that could run a
     command (`--receive-pack`, `--exec`, an option or text mentioning push)."""
     rest = cmd.words[sub + 1:]
-    # Up to the subcommand everything is literal. An argument after it may be a variable or `$(...)` (a refspec
-    # `$SHA:refs/heads/x`): it cannot move the push to another repository, only a literal option or a literal word
-    # outside SAFE_TOKEN is refused. What `$(...)` mentions is checked by _check; `-` first stays out of an expansion.
-    if (not top or h or chain is None or cmd.bodies or not all(cmd.literal[:sub + 1]) or any(cmd.subs[:sub + 1])
+    if (not top or h or chain is None or cmd.bodies or not all(cmd.literal) or any(cmd.subs)
             or any(w.startswith(("--receive-pack", "--exec")) for w in rest)
-            or any(_unsafe_argument(w, lit) for w, lit in zip(rest, cmd.literal[sub + 1:]))
-            or any(not lit and (any(n == "_" or f["vars"].get(n) is not True for n in VAR_REF.findall(w))
-                                or not all(_safe_rev_parse(s) for s in subs))
-                   for w, lit, subs in zip(rest, cmd.literal[sub + 1:], cmd.subs[sub + 1:]))):
-        # last: a variable this line did not set to a safe value ($_, ${IFS}, the environment -- any of them can
-        # split into or carry --receive-pack), or a `$(...)` that is no rev-parse
+            or any(_mentions(w) and (w.startswith("-") or not SAFE_TOKEN.match(w)) for w in rest)):
         return UNRESOLVED
     target = here.resolve()
     for value in chain:
@@ -658,27 +551,20 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
         kinds = [_kind(cmd) for cmd in pipe]
         for k, (cmd, (h, name, sub, chain, kind)) in enumerate(zip(pipe, kinds)):
             if kind == "push":
-                for inner in (c for subs in cmd.subs for c in subs):  # `$(...)` in an argument: a push inside counts,
-                    _check(inner, here, False, f)                      # and so does text naming one
-                    if _tree_mentions(inner):
-                        f["found"].append((UNRESOLVED, None))
-                target = _push_target(cmd, h, sub, chain, here, top, f)
-                f["found"].append((target, None if target == UNRESOLVED else cmd.words[sub + 1:]))
+                f["found"].append(_push_target(cmd, h, sub, chain, here, top))
                 continue
             safe = kind == "data" and all(kd[4] == "data" for kd in kinds[k + 1:])  # nothing later runs the output
-            script = _script_data(cmd, h) if f["plain"] else set()  # values of a script's text options are data
             bad = False
             for i, (word, subs) in enumerate(zip(cmd.words, cmd.subs)):
-                data = i > h and (safe or kind == "cd" or i in script)
                 for inner in subs:
                     _check(inner, here, False, f)  # a push inside, also one with a run-time subcommand
-                    bad = bad or (not (i > h and (safe or i in script)) and _tree_mentions(inner))
-                bad = bad or (_mentions(word) and not data)
+                    bad = bad or (not (safe and i > h) and _tree_mentions(inner))
+                bad = bad or (_mentions(word) and not (i > h and (safe or kind == "cd")))
             bad = bad or any(_mentions(t) and not (safe or op in FILE_WRITES or op == ">&") for op, t in cmd.redirects)
             bad = bad or any(_mentions(text) and not (safe and not (live and any(x in text for x in LIVE)))
                              for text, live in cmd.bodies)
             if bad:
-                f["found"].append((UNRESOLVED, None))
+                f["found"].append(UNRESOLVED)
             elif safe and _tree_mentions([cmd]) and (
                     any(kd[1] == "tee" for kd in kinds[k:])
                     or any(op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-"))
@@ -692,29 +578,10 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
             nxt = _directory(here, cmd.words[1]) if h == 0 and len(cmd.words) == 2 and cmd.literal[1] else None
             f["odd"] = f["odd"] or nxt is None
             here = nxt or here
-        elif len(pipe) == 1 and _plain_assignment(pipe[0]):
-            for w, lit, subs in zip(pipe[0].words, pipe[0].literal, pipe[0].subs):  # `SHA=$(...)`: for a refspec
-                f["vars"][w.split("=", 1)[0].rstrip("+")] = _safe_value(w, lit, subs)
         elif not (len(pipe) == 1 and (name == "git" or (kind == "data" and name != "printf"))
                   or len(pipe) > 1 and all(kd[4] != "cd" for kd in kinds)):
             f["odd"] = True  # another command (export, npm, a function ...) could move the target; a cd in a pipe
             # only changes its own subshell
-
-
-def _scoped_line(cmds: list[_Cmd]) -> bool:
-    """Nothing in the line can change, between the hook and the push, what the push publishes: only `cd`, the push
-    itself and output filters (`2>&1 | tail -3`); no assignment, substitution, heredoc or other git command."""
-    for c in cmds:
-        if not (c.words or c.redirects or c.bodies):
-            continue
-        h, name, _sub, _chain, kind = _kind(c)
-        if h or c.bodies or any(c.subs) or not (
-                kind in ("cd", "push") or (kind == "data" and name in DATA_COMMANDS and name != "tee")):
-            return False
-        if any((op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-"))) and t != "/dev/null"
-               for op, t in c.redirects):
-            return False  # `echo <sha> > .git/refs/heads/x` before the push changes what it sends
-    return True
 
 
 def push_dirs(command: str, cwd: Path) -> list[Path]:
@@ -731,30 +598,20 @@ def push_dirs(command: str, cwd: Path) -> list[Path]:
     A command that says `git` but not push is split as well, for one rule only: a git call whose subcommand word is
     known only at run time (`git p{u..u}sh`, `git $x$y`, `git pu$(echo s)h`) may be a push and is UNRESOLVED. What
     such a command does not let the lexer split (backticks, arithmetic) is not checked, as before."""
-    return [path for path, _ in push_scan(command, cwd)]
-
-
-def push_scan(command: str, cwd: Path) -> list[tuple[Path, list[str] | None]]:
-    """push_dirs with, for each resolved repository, the words after `push` (remote, refspecs, options) -- None for
-    UNRESOLVED. pushed_files reads them to see which files a push would publish."""
     pushy = _mentions(command)
     if not (pushy or "git" in MENTION_NOISE.sub("", command).lower()):
         return []
     lexer = _Lexer(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "wrote": False, "odd": lexer.odd, "plain": _plain_line(cmds), "vars": {}}
+        f = {"found": [], "wrote": False, "odd": lexer.odd}
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
-        if not _scoped_line(cmds):  # the hook reads the repository before the line runs: a `git commit`, `checkout`,
-            found = [(path, None) for path, _ in found]  # `config` ... before the push changes what it publishes
         if pushy and ((f["wrote"] and not _inert(cmds)) or not (lexer.comments or _tree_mentions(cmds))):
-            found.append((UNRESOLVED, None))  # the second: the letters are there but no word carries them
+            found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood
     except (_Unsupported, RecursionError):  # RecursionError: $(...) nested hundreds of levels deep
-        return [(UNRESOLVED, None)] if pushy else []
-    if any(path == UNRESOLVED for path, _ in found) or (found and f["odd"]):
-        return [(UNRESOLVED, None)]
-    return found
+        return [UNRESOLVED] if pushy else []
+    return [UNRESOLVED] if UNRESOLVED in found or (found and f["odd"]) else found
 
 
 def decide(lock_path: Path, op: str, prefixes: list[str], host: str, session: Session | None = None) -> str:
@@ -802,119 +659,6 @@ def blocking_locks(op: str, path: Path, session: Session | None = None, locks: l
         if lock_path not in found and decide(lock_path, op, prefixes, host, session) == "block":
             found.append(lock_path)
     return found
-
-
-PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress"}  # not --no-verify: it skips
-# the host's own pre-push gate, a scoped lock should not wave that through
-REMOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
-HEX = re.compile(r"^[0-9a-f]{7,64}$")  # an object id as agents write it (a root ref name is upper case)
-MAX_REFSPECS = 4  # beyond that a scoped lock stays blocking: the git calls must fit into the hook's 20 s
-GIT_BUDGET = 12.0  # seconds for all _git calls of one pretooluse run; a hook that times out does not block the tool
-_deadline: float | None = None  # set by pretooluse
-_run: dict = {}  # per pretooluse run: what a push publishes, once per push and not once per lock
-
-
-def _git(repo: Path, *args: str) -> str | None:
-    """stdout of `git -C repo args`, None on any failure or when the run's budget is spent (callers fail closed)."""
-    timeout = 8.0
-    if _deadline is not None:
-        timeout = min(timeout, _deadline - time.monotonic())
-        if timeout <= 0:
-            return None
-    try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=timeout,
-                              creationflags=NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
-
-
-def pushed_files(repo: Path, rest: list[str] | None) -> set[str] | None:
-    """Repository-relative paths the commits of `git push <remote> [<refspec>...]` would newly publish: every file a
-    commit reachable from the pushed refs touches that no remote-tracking ref of that remote reaches. The local
-    tracking refs are trusted: one that is behind the remote only adds files, one that is AHEAD of it (update-ref, a
-    rewound remote, a deleted branch never pruned) hides files. None when that is not certain: no explicit configured
-    remote, an option beyond PUSH_FLAGS (--force, --all, --delete, --tags ...), a delete or pattern refspec, more than
-    MAX_REFSPECS refspecs, a variable, a ref that does not resolve here or a source name git push reads elsewhere."""
-    if not rest or any(w.startswith("-") and w not in PUSH_FLAGS for w in rest):
-        return None
-    words = [w for w in rest if w not in PUSH_FLAGS]
-    if not words or not REMOTE_NAME.match(words[0]) or any(not SAFE_TOKEN.match(w) for w in words):
-        return None
-    remote = words[0]
-    # Without a refspec push.default (matching), remote.<r>.push or remote.<r>.mirror decide what goes, not HEAD.
-    if len(words) < 2 or len(words) > 1 + MAX_REFSPECS or not _git(repo, "config", "--get", f"remote.{remote}.url") \
-            or _git(repo, "config", "--get-regexp", rf"^remote\.{re.escape(remote)}\.(push|mirror)$") is not None:
-        return None
-    files: set[str] = set()
-    for spec in words[1:]:
-        src, colon, dst = spec.partition(":")
-        if not src or src.startswith("+"):
-            return None  # delete, or `+`: a forced update like --force
-        # git push matches a plain name against refs/ only; rev-parse reads $GIT_DIR/<name> first. A root ref of
-        # that name (`.git/SHADOW` beside the branch SHADOW) would show this check another commit than the push sends.
-        # Measured: an ambiguous name prints no full name at all, a root ref only its bare name.
-        lines = (_git(repo, "rev-parse", f"{src}^{{commit}}", "--symbolic-full-name", src) or "").split()
-        tip = lines[0] if lines else None
-        named = lines[1] if len(lines) == 2 else ""
-        if not ((len(lines) == 1 and HEX.match(src)) or named == "HEAD" or named.startswith("refs/")):
-            return None
-        if not colon:
-            dst = (_git(repo, "symbolic-ref", "-q", "HEAD") or "").strip() if src in ("HEAD", "@") else src
-        if not tip or not dst:
-            return None
-        branch = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else None if dst.startswith("refs/") else dst
-        have = branch and _git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{branch}^{{commit}}")
-        if have:  # the destination exists: what becomes reachable from IT, and only as a fast-forward
-            if _git(repo, "merge-base", "--is-ancestor", have.strip(), tip.strip()) is None:
-                return None
-            base = [have.strip()]
-        else:  # ponytail: a new ref, so any tracking ref of the remote counts (a stale or hand-made one hides files)
-            base = [f"--remotes={remote}"]
-        out = _git(repo, "--no-replace-objects", "-c", "log.showRoot=true", "-c", "diff.relative=false", "-c",
-                   "log.diffMerges=separate", "log", "-z",  # log.diffMerges=off would hide a merge's own changes
-                   "--name-only", "--format=", "-m", "--no-renames", tip.strip(), "--not", *base)
-        if out is None:
-            return None
-        files |= {p for p in out.split("\0") if p}
-    return files
-
-
-def scoped_clear(lock_path: Path, repo: Path, rest: list[str] | None) -> bool:
-    """True when a lock with explicit protected_paths does not cover this push: none of the files the push would
-    publish lies in a protected area. Whole-directory locks, user/until/condition locks and every push whose files
-    cannot be determined stay blocking."""
-    data = lu.parse_lock_file(lock_path)
-    if lu.is_user_lock(lock_path, data) or lu.is_until_lock(lock_path, data) or lu.is_condition_lock(lock_path, data):
-        return False
-    areas = lu.protected_relative_paths(lock_path)
-    if not areas:
-        return False
-    key = (str(repo), tuple(rest or ()))
-    cached = _run.get(key) if _deadline is not None else None
-    if cached is None:
-        files = pushed_files(repo, rest)
-        cached = (files, _git(repo, "rev-parse", "--show-toplevel") if files is not None else None)
-        if _deadline is not None:
-            _run[key] = cached
-    files, top = cached
-    if files is None or not top:
-        return False
-    try:
-        roots = [Path(top.strip()).resolve()]
-        main = lu.worktree_main_dir(roots[0])  # a lock in the main clone covers the worktree's files too
-        if main is not None:
-            roots.append(main.resolve())
-        base = lock_path.parent.resolve()
-        protected = [os.path.normcase(str((base / a).resolve())) for a in areas]
-        for root in roots:
-            for rel in files:
-                path = os.path.normcase(str((root / rel).resolve()))
-                if any(path == a or path.startswith(a + os.sep) for a in protected):
-                    return False
-    except (OSError, ValueError):
-        return False
-    return True
 
 
 def covers(claimed: str, rel: str) -> bool:
@@ -1199,36 +943,19 @@ def deny(reason: str) -> dict:
 
 
 def pretooluse(payload: dict) -> dict | None:
-    global _deadline
-    _deadline = time.monotonic() + GIT_BUDGET
-    try:
-        return _pretooluse(payload)
-    finally:
-        _deadline = None
-        _run.clear()
-
-
-def _pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
-    scanned = None
-    for n, (op, path) in enumerate(targets(payload)):
+    for op, path in targets(payload):
         if path == UNRESOLVED:
             return deny("lock-master: could not resolve the repository of this git push; run it as a plain "
                         "`git push` from the repository directory." if op == "push" else
                         "lock-master: could not read which file this edit touches (an apply_patch without "
                         "readable file headers, or an incomplete path field).")
         locks = lu.active_locks_for_path(path)
-        if op == "push":  # a push from a subfolder publishes the whole repository: the root's scoped locks count too
+        if op == "push":  # a push from a subfolder publishes the whole repository: the root's locks count too
             top = lu.git_worktree_top_dir(path)
             if top is not None and top.resolve() != path.resolve():
                 locks = locks + lu.active_locks_for_path(top)
         hits = blocking_locks(op, path, sess, locks)
-        if hits and op == "push":  # a lock with protected_paths covers only a push that publishes one of them
-            if scanned is None:
-                scanned = push_scan((payload.get("tool_input") or {}).get("command", ""),
-                                    Path(payload.get("cwd") or os.getcwd()))
-            rest = scanned[n][1] if n < len(scanned) else None
-            hits = [h for h in hits if not scoped_clear(h, path, rest)]
         if hits:
             what = "push from" if op == "push" else "change"
             reason = (f"lock-master: a foreign active lock covers this {what} {path}. "
