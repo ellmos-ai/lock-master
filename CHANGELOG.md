@@ -7,6 +7,29 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: the PowerShell tool (T-20261129-701866511)
+
+- The hook matcher is now `Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell`. A worker that the hook stopped in Bash
+  could go on in the PowerShell tool and push; that way is closed. Only tightenings.
+- A push is accounted for exactly as in Bash (same `_check`, with a PowerShell lexer: single, double and typographic
+  quotes, the backtick escape, `$(...)`, `@(...)`, `{...}`, `#` and `<# #>` comments, here-strings, `>`/`>>`, `;`, `|`,
+  `&&`, `||`). `& git push`, `$out = git push 2>&1`, `Set-Location x; git push` and `git -C x push` resolve; `& $git push`,
+  `iex`, a push inside a scriptblock, `||` and a dynamic command stay unresolved (denied), as in Bash.
+- The commands that write files are checked like an edit: Set-Content, Add-Content, Clear-Content, Out-File,
+  Tee-Object, Remove-Item, Rename-Item, New-Item, Move-Item (both sides), Copy-Item (the destination; its source is only
+  read), their aliases (`sc ac clc tee rm del erase ri rd rmdir ren rni ni mv move mi cp copy cpi`) and `>`/`>>` redirects.
+  Named path parameters count, also abbreviated (`-Lit`, `-Dest`); an unknown parameter makes every positional count;
+  `a, b` is an array; a wildcard names the folder in front of it; `env:` and registry paths are no files.
+- Fail-closed (denied with or without a lock): a path that is no literal (`$var`, `$(...)`, `(...)`, `{...}`, `~`, a
+  splat), a write command that gets no path (pipeline input), a relative path after a `cd`/`Set-Location` anywhere in
+  the command, `C:x` and `\x` on Windows, provider-qualified paths, `Invoke-Expression`/`iex`/`Invoke-Command`/`icm`,
+  `powershell -EncodedCommand`, Start-Process with arguments that are not plain, a .NET static call that writes
+  (`[IO.File]::WriteAllText`, `Delete`, `Move`, ...). `powershell -Command <text>` is read as a script of its own.
+- Not covered, as in Bash: robocopy/xcopy and other native tools, `Set-Alias`/functions that rename a write command,
+  `Export-*`, `Set-ItemProperty`, text that a script file contains. The hook guards against accidents, it is no sandbox.
+- The words after `push` are carried along (and whether the line could move the repository before the push) for the
+  next change, which reads them.
+
 ### Twin resolution: overlay repositories (T-20261129-886198781)
 
 - A clone whose repository is listed in the `overlays[]` of a mirror's `REPO.pointer.json` now has that mirror
@@ -29,9 +52,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - `${X=v}` and `${X:=v}` count as an unsafe assignment: they set a variable behind the check's back.
 - A push from a subfolder of a repository also reads the locks of the repository root (it publishes the whole
   repository). Known and unchanged: a lock in a subfolder is not seen from a push at the root (xfail, T-20261129-687603671).
-- Not changed: the plugin hook (matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`, `targets()` reads `Bash` only) does
-  not see PowerShell tool calls, so a foreign-lock push through PowerShell is not checked by it. The standalone guard
-  `reference/lock_push_guard.py` (settings matcher `Bash|PowerShell`) does read them, for `LOCK.user*`/`LOCK.until*` only.
+- At that time the plugin hook did not see PowerShell tool calls (closed in T-20261129-701866511, above). The standalone
+  guard `reference/lock_push_guard.py` (settings matcher `Bash|PowerShell`) reads them, for `LOCK.user*`/`LOCK.until*` only.
 
 ### lock_scan --check-dir: in-tree directory links (T-20261128-909000315)
 

@@ -3,6 +3,9 @@
 Modes (first argument):
   pretooluse  -- deny Edit/Write/MultiEdit/NotebookEdit on paths covered by a
                  foreign active lock, and `git push` from a locked project.
+                 Bash and PowerShell: a push as above; the
+                 PowerShell tool's file-writing commands (Set-Content, Remove-Item,
+                 `>` ... see PS_WRITES) are checked like an edit.
   session     -- report the active locks that affect the session's working
                  directory as additional context, with presence and latest
                  messages of this host's team locks, and name this session.
@@ -96,6 +99,7 @@ GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash
             "worktree", "rev-parse", "rev-list", "merge-base"}  # not
 # grep: `git grep -O<pager>` runs its value through the shell
 GH_DATA = {"api", "issue", "pr"}
+GIT_READ = {"status", "diff", "log", "show", "rev-parse", "rev-list", "merge-base", "add"}  # move no branch, no HEAD
 LIVE = ("$(", "`", "${")  # expansions that run commands inside an unquoted heredoc body
 MENTION_NOISE = re.compile(r"\\\n|\$?['\"]|[\\`]")  # what bash removes inside a word: pu''sh, p\ush, pu\<newline>sh
 EDIT_OPS = {"edit", "write", "modify", "all", "*"}
@@ -250,6 +254,11 @@ def patch_paths(command: str) -> list[str]:
 
 def targets(payload: dict) -> list[tuple[str, Path]]:
     """(operation, path) pairs a tool call would touch; empty = not lock-relevant."""
+    return [(op, path) for op, path, _ in calls(payload)]
+
+
+def calls(payload: dict) -> list[tuple[str, Path, list[str] | None]]:
+    """targets() with, for a push, the words after `push` (None: not known, see _push_calls)."""
     tool = payload.get("tool_name", "")
     tool_input = payload.get("tool_input") or {}
     cwd = Path(payload.get("cwd") or os.getcwd())
@@ -258,17 +267,19 @@ def targets(payload: dict) -> list[tuple[str, Path]]:
         raws = [next((tool_input[f] for f in group if isinstance(tool_input.get(f), str) and tool_input[f]), None)
                 for group in EDIT_TOOLS[tool]]
         if not all(raws):  # a known file tool whose path cannot be read is not waved through
-            return [("edit", UNRESOLVED)]
+            return [("edit", UNRESOLVED, None)]
     elif tool == "apply_patch":
         command = tool_input.get("command")
         raws = patch_paths(command) if isinstance(command, str) else []
         if not raws:  # a patch whose targets cannot be read is not waved through
-            return [("edit", UNRESOLVED)]
+            return [("edit", UNRESOLVED, None)]
     if raws is not None:
-        return [("edit", Path(r) if Path(r).is_absolute() else cwd / r) for r in raws]
+        return [("edit", Path(r) if Path(r).is_absolute() else cwd / r, None) for r in raws]
     command = tool_input.get("command", "")
     if tool == "Bash":
-        return [("push", d) for d in push_dirs(command, cwd)]
+        return [("push", d, rest) for d, rest in _push_calls(command, cwd)]
+    if tool == "PowerShell":
+        return _ps_calls(command if isinstance(command, str) else "", cwd)
     return []
 
 
@@ -294,6 +305,7 @@ class _Cmd:
 
     def __init__(self):
         self.words, self.literal, self.subs, self.redirects, self.bodies, self.sep = [], [], [], [], [], ""
+        self.rlit = []  # per redirection: is its target literal (PowerShell lexer only)
 
 
 class _Lexer:
@@ -551,8 +563,12 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
         kinds = [_kind(cmd) for cmd in pipe]
         for k, (cmd, (h, name, sub, chain, kind)) in enumerate(zip(pipe, kinds)):
             if kind == "push":
-                f["found"].append(_push_target(cmd, h, sub, chain, here, top))
+                target = _push_target(cmd, h, sub, chain, here, top)
+                f["found"].append(target)
+                f["calls"].append((target, cmd.words[sub + 1:] if target != UNRESOLVED else None))
                 continue
+            if kind not in ("empty", "cd") and not (kind == "data" and (name != "git" or cmd.words[sub] in GIT_READ)):
+                f["moves"] = True  # the line can change HEAD, a branch or the config before the push runs
             safe = kind == "data" and all(kd[4] == "data" for kd in kinds[k + 1:])  # nothing later runs the output
             bad = False
             for i, (word, subs) in enumerate(zip(cmd.words, cmd.subs)):
@@ -585,10 +601,18 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
 
 
 def push_dirs(command: str, cwd: Path) -> list[Path]:
-    """Repositories a shell command pushes from; [UNRESOLVED] when that cannot be proven; [] without a push.
+    """Repositories a shell command pushes from; [UNRESOLVED] when that cannot be proven; [] without a push
+    (see _push_calls)."""
+    return [target for target, _ in _push_calls(command, cwd)]
+
+
+def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path, list[str] | None]]:
+    """(repository, the words after `push`) of every push of a shell command; [(UNRESOLVED, None)] when that cannot
+    be proven; [] without a push. The words are None when the line could change the repository before the push runs.
+    `lexer_class` splits the line the way the shell does (bash: _Lexer, PowerShell: _PsLexer); the accounting is shared.
 
     Fail-closed by accounting, not by guessing: a command that mentions push (after quote removal) is split the way
-    bash splits it (_Lexer), and every mention must be accounted for (_check) -- as a plain `git [-C <dir>]... push`
+    the shell splits it, and every mention must be accounted for (_check) -- as a plain `git [-C <dir>]... push`
     in command position, resolved through `cd <dir>` segments joined by `&&`, `;` or newlines (a pipe into a filter
     and `2>&1` are fine), or as data no command runs. Whatever is not proven -- subshells, `||`, `&`, assignments,
     other git global options, wrappers, interpreters, a shell reading a heredoc or a pipe, a text written to a file
@@ -601,17 +625,344 @@ def push_dirs(command: str, cwd: Path) -> list[Path]:
     pushy = _mentions(command)
     if not (pushy or "git" in MENTION_NOISE.sub("", command).lower()):
         return []
-    lexer = _Lexer(command)
+    lexer = lexer_class(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "wrote": False, "odd": lexer.odd}
+        f = {"found": [], "wrote": False, "odd": lexer.odd, "calls": [], "moves": False}
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
         if pushy and ((f["wrote"] and not _inert(cmds)) or not (lexer.comments or _tree_mentions(cmds))):
             found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood
     except (_Unsupported, RecursionError):  # RecursionError: $(...) nested hundreds of levels deep
-        return [UNRESOLVED] if pushy else []
-    return [UNRESOLVED] if UNRESOLVED in found or (found and f["odd"]) else found
+        return [(UNRESOLVED, None)] if pushy else []
+    if UNRESOLVED in found or (found and f["odd"]):
+        return [(UNRESOLVED, None)]
+    return [(target, None if f["moves"] else rest) for target, rest in f["calls"]]
+
+
+# --- the PowerShell tool (T-20261129-701866511) -----------------------------------------------------------------------
+# A push is accounted for exactly as in bash (_push_calls with the PowerShell lexer below). On top of that the commands
+# that write files are read: every one of them must name literal paths, else the call is UNRESOLVED and denied.
+PS_SINGLE, PS_DOUBLE = "'‘’‚‛", '"“”„'  # PowerShell reads typographic quotes as quotes
+PS_NOISE = re.compile("[`'\"‘-„]")  # what PowerShell removes inside a word
+PS_REDIRECT = re.compile(r"[1-6*]?>{1,2}(?:&[12])?")
+PS_HERE = re.compile(r"@(['\"])[ \t]*\r?\n")
+PS_CD = {"cd", "chdir", "sl", "set-location", "pushd", "push-location", "popd", "pop-location"}
+PS_DATA = {"write-output": "echo", "write-host": "echo", "echo": "echo", "get-content": "cat", "gc": "cat", "cat": "cat",
+           "type": "cat", "select-string": "grep", "sls": "grep"}  # read what they get, run nothing: bash's data commands
+PS_COPY = {"copy-item", "cpi", "cp", "copy"}  # their -Path is only read, the destination is written
+PS_WRITES = {name: (0,) for name in (  # command or alias -> positions of its path arguments
+    "set-content", "sc", "add-content", "ac", "clear-content", "clc", "out-file", "tee-object", "tee", "remove-item", "ri",
+    "rm", "del", "erase", "rd", "rmdir", "rename-item", "rni", "ren", "new-item", "ni")}
+PS_WRITES.update({name: (0, 1) for name in ("move-item", "mi", "mv", "move")})
+PS_WRITES.update({name: (1,) for name in PS_COPY})
+PS_OPAQUE = {"invoke-expression", "iex", "invoke-command", "icm"}  # run text or another session: nothing to read
+PS_SHELLS = {"powershell", "pwsh"}
+PS_START = {"start-process", "saps", "start"}
+PS_PATH_PARAMS = ("path", "literalpath", "filepath", "destination", "pspath", "name")  # abbreviations count: -Lit, -d
+PS_VALUE_PARAMS = {"value", "encoding", "itemtype", "type", "filter", "include", "exclude", "stream", "width", "newname",
+                   "erroraction", "ea", "errorvariable", "ev", "warningaction", "wa", "outvariable", "ov",
+                   "inputobject", "variable", "credential"}  # take a value that is no path (full names only)
+PS_SWITCHES = {"force", "recurse", "append", "noclobber", "confirm", "whatif", "nonewline", "passthru", "verbose",
+               "debug", "usetransaction", "asbytestream"}  # an unknown parameter may take a value: all positionals count
+PS_DOTNET = re.compile(r"::\s*(?:writeall|appendall|delete|move|copy|replace|create)", re.IGNORECASE)
+PS_HOT = re.compile(r"push|git|>|(?<![\w-])(?:" + "|".join(
+    re.escape(n) for n in sorted({*PS_WRITES, *PS_OPAQUE, *PS_SHELLS, *PS_START}, key=len, reverse=True))
+    + r")(?![\w-])|::\s*(?:writeall|appendall|delete|move|copy|replace|create)", re.IGNORECASE)
+
+
+def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
+    """Make a PowerShell statement look like the bash one _check understands: no call operator or `$x =` in front, the
+    directory commands are `cd`, the commands that only print or read are bash's data commands. A command that is a
+    variable or an expression (`& $exe ...`) makes the line odd: it could do anything, `cd` included."""
+    for cmd in cmds:
+        words, literal, subs = cmd.words, cmd.literal, cmd.subs
+        while words:
+            if literal[0] and words[0] in ("&", "."):
+                lexer.odd = lexer.odd or len(words) > 1 and (not literal[1] or words[1] == "(...)")
+                drop = 1
+            elif len(words) > 1 and words[0][:1] == "$" and words[1] in ("=", "+="):
+                drop = 2
+            else:
+                break
+            del words[:drop], literal[:drop], subs[:drop]
+        if words and literal[0] and not any(ch in words[0] for ch in "/\\"):
+            name = words[0].lower().removesuffix(".exe")
+            words[0] = "cd" if name in PS_CD else PS_DATA.get(name, words[0])
+    return cmds
+
+
+class _PsLexer(_Lexer):
+    """Splits a PowerShell line the way PowerShell does, for the part _check needs: single and double quotes (also the
+    typographic ones, doubled quotes, the backtick escape), `$(...)`, `@(...)`, `(...)` and `{...}` as nested scripts,
+    `#` and `<# #>` comments, here-strings, `>`/`>>` redirections, `;`, newlines, `|`, `&&`, `||`. A word with a
+    variable, a subexpression, a splat or `~` is not literal. Whatever it does not model raises _Unsupported."""
+
+    def script(self, closer: str = "") -> list[_Cmd]:
+        s, cmds, cmd = self.s, [], _Cmd()
+        while self.i < len(s):
+            c = s[self.i]
+            if c in " \t\r":
+                self.i += 1
+            elif c == "`" and s[self.i + 1:self.i + 2] in ("\n", "\r"):  # a line continuation
+                self.i += 3 if s.startswith("\r\n", self.i + 1) else 2
+            elif c == "#" or s.startswith("<#", self.i):
+                end = s.find("#>", self.i + 2) if c == "<" else s.find("\n", self.i)
+                if end < 0 and c == "<":
+                    raise _Unsupported("unterminated block comment")
+                end = len(s) if end < 0 else end
+                self.comments += _mentions(s[self.i:end])
+                self.i = end + (2 if c == "<" else 0)
+            elif c in ")}":
+                if c != closer:
+                    raise _Unsupported("unbalanced bracket")
+                self.i += 1
+                return _ps_canon(cmds + [cmd], self)
+            elif c == "<":
+                raise _Unsupported("input redirection")
+            elif m := PS_REDIRECT.match(s, self.i):
+                self.i = m.end()
+                if "&" in m[0]:  # 2>&1 merges streams and writes no file
+                    continue
+                while s[self.i:self.i + 1] in (" ", "\t"):
+                    self.i += 1
+                start = self.i
+                value, literal, subs = self.word()
+                if self.i == start or subs:
+                    raise _Unsupported("redirection without a plain target")
+                cmd.redirects.append((">>" if ">>" in m[0] else ">", value))
+                cmd.rlit.append(literal)
+            elif (op := next((o for o in (";", "\n", "&&", "||", "|", "&") if s.startswith(o, self.i)), None)):
+                self.i += len(op)
+                if op == "&" and not cmd.words:  # the call operator: `& git push`
+                    cmd.words.append("&"), cmd.literal.append(True), cmd.subs.append([])
+                    continue
+                cmd.sep, self.odd = op, self.odd or op not in SEPARATORS
+                cmds.append(cmd)
+                cmd = _Cmd()
+            else:
+                value, literal, subs = self.word()
+                cmd.words.append(value)
+                cmd.literal.append(literal)
+                cmd.subs.append(subs)
+        if closer:
+            raise _Unsupported("unterminated bracket")
+        return _ps_canon(cmds + [cmd], self)
+
+    def word(self) -> tuple[str, bool, list]:
+        s, out, literal, subs, start = self.s, [], True, [], self.i
+        while self.i < len(s) and s[self.i] not in " \t\r\n;|&<>)}":
+            c = s[self.i]
+            if c == "`":
+                out.append(s[self.i + 1:self.i + 2].strip("\r\n"))
+                self.i += 2
+            elif c in PS_SINGLE or c in PS_DOUBLE:
+                literal = self.quoted(out, subs, c in PS_DOUBLE) and literal
+            elif c == "@" and (here := PS_HERE.match(s, self.i)):
+                end = s.find("\n" + here[1] + "@", here.end() - 1)
+                if end < 0 or (here[1] == '"' and any(x in s[here.end():end] for x in "$`")):
+                    raise _Unsupported("here-string")
+                out.append(s[here.end():end])
+                self.i = end + 3
+            elif c == "$":
+                self.expand(out, subs)
+                literal = False
+            elif c in "({" or (c == "@" and s[self.i + 1:self.i + 2] in ("(", "{")):
+                if c == "@":
+                    out.append(c)
+                    self.i += 1
+                    c = s[self.i]
+                self.i += 1
+                subs.append(self.script(")" if c == "(" else "}"))
+                out.append("(...)" if c == "(" else "{...}")
+                literal = False
+            else:
+                if self.i == start and (c == "~" or (c == "@" and s[self.i + 1:self.i + 2].isalpha())):
+                    literal = False  # home directory, a splatted variable
+                out.append(c)
+                self.i += 1
+        return "".join(out), literal, subs
+
+    def quoted(self, out: list, subs: list, double: bool) -> bool:
+        """At a quote; True when the text is literal (a double-quoted string with a variable or `$(...)` is not)."""
+        s, quotes, literal = self.s, PS_DOUBLE if double else PS_SINGLE, True
+        self.i += 1
+        while True:
+            if self.i >= len(s):
+                raise _Unsupported("unterminated quote")
+            c = s[self.i]
+            if c in quotes:
+                if s[self.i + 1:self.i + 2] and s[self.i + 1] in quotes:  # a doubled quote is one quote
+                    out.append(c)
+                    self.i += 2
+                    continue
+                self.i += 1
+                return literal
+            if double and c == "`":
+                out.append(s[self.i + 1:self.i + 2])
+                self.i += 2
+            elif double and c == "$":
+                self.expand(out, subs)
+                literal = False
+            else:
+                out.append(c)
+                self.i += 1
+
+    def expand(self, out: list, subs: list) -> None:
+        """At `$`: `$(...)` is a nested script, `${...}` a variable name, anything else a variable (its name follows)."""
+        s, i = self.s, self.i
+        if s.startswith("$(", i):
+            self.i += 2
+            subs.append(self.script(")"))
+            out.append("$(...)")
+        elif s.startswith("${", i):
+            end = s.find("}", i)
+            if end < 0:
+                raise _Unsupported("unterminated ${...}")
+            out.append(s[i:end + 1])
+            self.i = end + 1
+        else:
+            out.append("$")
+            self.i += 1
+
+
+def _ps_path(value: str, base: Path | None) -> Path | None | bool:
+    """The file a PowerShell path argument names. None when that is not certain (a relative path after a `cd`, `~`,
+    a provider-qualified path, `C:x`, control characters), False when it names no file (`env:path`, `HKLM:\\x`). A
+    wildcard names the folder in front of it."""
+    if not value or CONTROL.search(value) or "::" in value:
+        return None
+    if re.match(r"[A-Za-z]{2,}:", value):
+        return False
+    if os.name == "nt" and (DRIVE_RELATIVE.match(value) or (value[0] in "/\\" and value[:2] not in ("\\\\", "//"))):
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        if base is None:
+            return None
+        path = base / path
+    parts = []
+    for part in path.parts:
+        if any(ch in part for ch in "*?["):
+            break
+        parts.append(part)
+    try:
+        return Path(*parts).resolve() if parts else None
+    except (OSError, ValueError):
+        return None
+
+
+def _ps_resolve(arguments: list[tuple[str, bool]], base: Path | None) -> list:
+    """Paths of (value, literal) arguments; UNRESOLVED for one that is not literal or not certain. A comma makes an
+    array of paths: each one counts, and the whole text too."""
+    out = []
+    for value, literal in arguments:
+        if not literal:
+            out.append(UNRESOLVED)
+            continue
+        for part in dict.fromkeys([value, *value.split(",")]):
+            path = _ps_path(part, base) if part else False
+            out.append(UNRESOLVED if path is None else path)
+    return [p for p in out if p is not False]
+
+
+def _ps_verb(name: str, words: list[str], literal: list[bool], base: Path | None) -> list:
+    """The paths one of the PS_WRITES commands is given. Named path parameters count (also abbreviated), so do the
+    positional ones in its PS_WRITES positions; an unknown parameter may take a value, so after one every positional
+    counts. No path at all (it comes from the pipeline) is UNRESOLVED."""
+    found, position, wide, glued, counts, i = [], -1, False, False, False, 1
+    while i < len(words):
+        word, lit = words[i], literal[i]
+        i += 1
+        if lit and len(word) > 1 and word[0] == "-" and not word[1].isdigit():
+            flag, _, attached = word[1:].partition(":")
+            flag = flag.lower()
+            named = [n for n in PS_PATH_PARAMS if flag and n.startswith(flag)]
+            if named and name in PS_COPY and "destination" not in named:  # the source of a copy is only read
+                i += 0 if attached else 1
+            elif named:
+                if attached:
+                    found.append((attached, lit))
+                elif i < len(words):
+                    found.append((words[i], literal[i]))
+                    i += 1
+            elif flag in PS_VALUE_PARAMS:
+                i += 0 if attached else 1
+            elif flag not in PS_SWITCHES:
+                wide = True
+        else:
+            if not (glued or word.startswith(",")):  # `a, b` is one argument, an array
+                position += 1
+                counts = wide or position in PS_WRITES[name]
+            if counts:
+                found.append((word, lit))
+            glued = word.endswith(",")
+    return _ps_resolve(found, base) if found else [UNRESOLVED]
+
+
+def _ps_nested(words: list[str], literal: list[bool], base: Path | None) -> list:
+    """`powershell -Command <text>`: the text is a script of its own. `-EncodedCommand` cannot be read."""
+    for i, word in enumerate(words[1:], 1):
+        flag = word[1:].lower() if literal[i] and word[:1] == "-" else ""
+        if flag and ("encodedcommand".startswith(flag) or "encodedarguments".startswith(flag)):
+            return [UNRESOLVED]
+        if flag and "command".startswith(flag):
+            rest = words[i + 1:]
+            if not rest or not all(literal[i + 1:]):
+                return [UNRESOLVED]
+            try:
+                return _ps_writes(_PsLexer(" ".join(rest)).script(), base)
+            except (_Unsupported, RecursionError):
+                return [UNRESOLVED]
+    return []
+
+
+def _ps_statements(cmds: list[_Cmd]):
+    for cmd in cmds:
+        yield cmd
+        for subs in cmd.subs:
+            for inner in subs:
+                yield from _ps_statements(inner)
+
+
+def _ps_writes(cmds: list[_Cmd], cwd: Path | None) -> list:
+    """Files a PowerShell script writes, removes or moves, with UNRESOLVED where that cannot be said without running
+    it: a path that is no literal, a command that gets none, text that runs as code (Invoke-Expression, an encoded
+    command, Start-Process with arguments that are not plain), a .NET call that writes. Relative paths need the
+    working directory: after a `cd` anywhere in the script they are not certain."""
+    statements = list(_ps_statements(cmds))
+    base = None if any(c.words and c.words[0] == "cd" for c in statements) else cwd
+    out = []
+    for cmd in statements:
+        words, literal = cmd.words, cmd.literal
+        out += _ps_resolve([(t, lit) for (_, t), lit in zip(cmd.redirects, cmd.rlit) if t.lower() not in ("$null", "nul")], base)
+        if any(PS_DOTNET.search(w) for w in words):
+            out.append(UNRESOLVED)
+        if not words or not literal[0] or any(ch in words[0] for ch in "/\\"):
+            continue
+        name = words[0].lower().removesuffix(".exe")
+        if name in PS_OPAQUE:
+            out.append(UNRESOLVED)
+        elif name in PS_SHELLS:
+            out += _ps_nested(words, literal, base)
+        elif name in PS_START:
+            if not all(literal[1:]) or any(PS_HOT.search(PS_NOISE.sub("", w)) for w in words[1:]):
+                out.append(UNRESOLVED)
+        elif name in PS_WRITES:
+            out += _ps_verb(name, words, literal, base)
+    return out
+
+
+def _ps_calls(command: str, cwd: Path) -> list[tuple[str, Path, list[str] | None]]:
+    """`calls()` of a PowerShell command: its pushes (as in bash) and the files it writes (UNRESOLVED when unclear)."""
+    if not PS_HOT.search(PS_NOISE.sub("", command)):
+        return []
+    found = [("push", target, rest) for target, rest in _push_calls(command, cwd, _PsLexer)]
+    try:
+        paths = _ps_writes(_PsLexer(command).script(), cwd)
+    except (_Unsupported, RecursionError):
+        paths = [UNRESOLVED]
+    return found + [("edit", path, None) for path in dict.fromkeys(paths)]
 
 
 def decide(lock_path: Path, op: str, prefixes: list[str], host: str, session: Session | None = None) -> str:
@@ -944,13 +1295,15 @@ def deny(reason: str) -> dict:
 
 def pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
-    for op, path in targets(payload):
+    for op, path, rest in calls(payload):
         if path == UNRESOLVED:
             return deny("lock-master: could not resolve the repository of this git push; run it as a plain "
                         "`git push` from the repository directory." if op == "push" else
                         "lock-master: could not read which file this edit touches (an apply_patch without "
-                        "readable file headers, or an incomplete path field).")
-        locks = lu.active_locks_for_path(path)
+                        "readable file headers, an incomplete path field, or a PowerShell command whose file "
+                        "paths or code cannot be read without running it: use literal paths, or the Edit and "
+                        "Write tools).")
+        locks, top = lu.active_locks_for_path(path), None
         if op == "push":  # a push from a subfolder publishes the whole repository: the root's locks count too
             top = lu.git_worktree_top_dir(path)
             if top is not None and top.resolve() != path.resolve():
