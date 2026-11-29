@@ -140,7 +140,7 @@ def test_G_receive_pack_in_a_variable_runs_a_hidden_push(project, locked_repo):
     inner = f"git -c core.hooksPath={os.devnull} -C {locked_repo.as_posix()} $A$B -q origin HEAD:refs/heads/main;:"
     cmd = f'A=pu; B=sh; X="--receive-pack={inner}"; git push "$X" {dummy.as_posix()} HEAD:refs/heads/x'
     verdict = lock_guard.push_dirs(cmd, free)
-    if shutil.which("bash"):
+    if shutil.which("bash") and os.name != "nt":  # Git Bash on Windows runners quotes the receive-pack differently
         subprocess.run(["bash", "-c", cmd], cwd=str(free), capture_output=True, timeout=60)
         assert git(lorigin, "rev-parse", "main") == sha  # the LOCKED repository was pushed
     assert verdict == [UNRESOLVED]
