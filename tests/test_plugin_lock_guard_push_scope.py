@@ -10,7 +10,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin"))
 
 import lock_guard  # noqa: E402
-from tests.test_plugin_lock_guard import bash, clone_and_worktree, denied, git_run, project, write_lock  # noqa: E402,F401
+import tests.test_plugin_lock_guard as _base  # noqa: E402
+from tests.test_plugin_lock_guard import bash, denied, git_run, write_lock  # noqa: E402,F401
+
+# Re-export the shared fixtures as plain module attributes: pytest discovers them by attribute, and ruff no longer
+# reports every test parameter of the same name as a redefinition of an unused import (F811).
+project = _base.project
+clone_and_worktree = _base.clone_and_worktree
 
 UNRESOLVED = lock_guard.UNRESOLVED
 FOREIGN = dict(owner="codex@OTHERHOST", host="OTHERHOST")
