@@ -102,6 +102,7 @@ ignore = ["E501"]
 "tests/test_plugin_guard_powershell.py" = ["F811"]
 "tests/test_plugin_guard_subdir_locks.py" = ["F811"]
 "tests/test_plugin_guard_review71.py" = ["F811"]
+"tests/test_plugin_guard_git_c_worktree.py" = ["F811"]
 
 [tool.setuptools]
 py-modules = [
