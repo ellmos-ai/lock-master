@@ -1362,6 +1362,7 @@ PUSH_CHECK_SECONDS = 14.0  # from the start of pretooluse: no git call or walk o
 PUSH_FLAGS = re.compile(r"-[ufqv]+|--(?:set-upstream|force|force-with-lease(?:=.*)?|quiet|verbose|no-verify|progress|"
                         r"atomic|thin|no-thin|follow-tags|no-follow-tags)")  # change neither what nor where is pushed
 PUSH_REF_SETS = {"--tags": "--tags", "--all": "--branches", "--branches": "--branches"}  # push option -> `git log` tips
+PUSH_FORCE = re.compile(r"-[uqv]*f[ufqv]*|--force(?:-with-lease(?:=.*)?)?")  # a target may move anywhere, also back
 
 
 def _git(top: Path, *args: str, until: float | None = None) -> tuple[int, str]:
@@ -1382,11 +1383,17 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
     that cannot be said and the caller must assume everything. Only the plain forms are modelled: one configured remote
     (named, or left out), refspecs that name a commit, `--tags`/`--all`/`--branches` (every tag or branch: more tips),
     no option beyond PUSH_FLAGS; without refspec the HEAD branch when push.default says so, else every branch and tag.
-    The commits are those no remote-tracking branch has yet; the paths are what each of them changes (merges against
-    each parent, renames as both sides). A refspec without a source (`:branch`) deletes a branch, like `--delete`: what
-    that undoes is not read, so None. `until`: see _git."""
+    The paths are what the new commits change -- those no remote-tracking branch has yet (merges against each parent,
+    renames as both sides) -- and, per target branch with a remote-tracking ref, what its tree changes from that ref to
+    the pushed tip (T-20261129-107563884): a fast-forward to commits another branch already published (L5) or a forced
+    rewind (L6) brings no new commit, only a new tree. A target without such a ref is a new branch or a tag: a plain push
+    only creates those (git refuses to move an existing tag, and a branch only forward), so the new commits say it all;
+    a forced one may overwrite what this clone does not know, so None, also for a forced --tags/--all. A refspec without
+    a source (`:branch`) deletes a branch, like `--delete`, and `remote.*.mirror` mirrors: what that undoes is not read,
+    so None. `until`: see _git."""
     if rest is None:
         return None
+    forced = any(PUSH_FORCE.fullmatch(w) for w in rest)
     words = [w for w in rest if not PUSH_FLAGS.fullmatch(w)]
     sets = sorted({PUSH_REF_SETS[w] for w in words if w in PUSH_REF_SETS})
     words = [w for w in words if w not in PUSH_REF_SETS]
@@ -1395,9 +1402,9 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
     code, remotes = _git(top, "remote", until=until)
     if code or len(remotes.split()) != 1 or (words and words[0] != remotes.split()[0]):
         return None  # a second remote may already hold commits this one does not; a URL is another repository
-    tips = []
+    remote, tips, targets = remotes.split()[0], [], []  # targets: (destination as written, pushed tip, forced)
     for spec in words[1:]:
-        source = spec.lstrip("+").partition(":")[0]
+        source, _, dst = spec.lstrip("+").partition(":")
         if not source:  # `:branch` deletes it: no commit, but the locked work on it may go
             return None
         code, sha = _git(top, "rev-parse", "--verify", "-q", source + "^{commit}", until=until) if not any(
@@ -1405,22 +1412,58 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
         if code:
             return None
         tips.append(sha.strip())
+        targets.append((dst or source, sha.strip(), forced or spec.startswith("+")))
     if not words[1:]:  # with --tags/--all as well: what git adds of its own is assumed (more tips, never fewer)
         code, config = _git(top, "config", "--get-regexp", r"^(push\..*|remote\..*\.(push|mirror))$", until=until)
         if code not in (0, 1):
             return None
         keys = {line.split(None, 1)[0].lower(): (line.split(None, 1) + [""])[1].strip().lower()
                 for line in config.splitlines() if line.strip()}
+        if any(k.endswith(".mirror") and v in ("true", "yes", "on", "1", "") for k, v in keys.items()):
+            return None
+        forced = forced or any(k.endswith(".push") and v.startswith("+") for k, v in keys.items())
         tips = ["HEAD"] if all(k == "push.default" and v in ("simple", "current", "upstream", "tracking")
                                for k, v in keys.items()) else ["--branches", "--tags"]
+        targets.append(("HEAD@{push}", "HEAD", forced))  # ponytail: the other branches of `matching` keep L5/L6
+    if sets and forced:
+        return None  # a moved tag or a rewound branch among them: their old values are not read
     tips += sets
-    if not tips:
-        return set()
     code, names = _git(top, "log", "--format=", "--name-only", "-m", "--no-renames", "-z", *tips, "--not", "--remotes",
                        until=until)
     if code:
         return None
-    return {n.strip("\n").replace("\\", "/") for n in names.split("\0") if n.strip("\n")}
+    paths = set(names.split("\0"))
+    for dst, tip, force in targets:
+        base = _remote_tracking(top, remote, dst, until)
+        if base is None or (not base and force):
+            return None  # git did not answer, or a forced push overwrites a value this clone does not know
+        if base:
+            code, names = _git(top, "diff", "--name-only", "--no-renames", "-z", base, tip, until=until)
+            if code:
+                return None
+            paths.update(names.split("\0"))
+    return {n.strip("\n").replace("\\", "/") for n in paths if n.strip("\n")}
+
+
+def _remote_tracking(top: Path, remote: str, dst: str, until: float | None) -> str | None:
+    """The remote-tracking ref of a push target as written in the refspec (`main`, `refs/heads/main`, `HEAD` for the
+    current branch, `HEAD@{push}` for a push without refspec), '' when it has none (a new branch, a tag, another
+    namespace, a fetch refspec other than the default), None when git did not answer."""
+    if dst == "HEAD@{push}":  # where `git push` goes, after push.default, the upstream and remote.*.push
+        code, name = _git(top, "rev-parse", "--verify", "-q", "--symbolic-full-name", dst, until=until)
+        return None if code == -1 else name.strip() if code == 0 else ""
+    if dst in ("HEAD", "@"):  # `git push origin HEAD` updates the branch of the same name
+        code, dst = _git(top, "symbolic-ref", "-q", "HEAD", until=until)
+        if code:
+            return None if code == -1 else ""  # detached: git refuses such a push
+        dst = dst.strip()
+    if dst.startswith("refs/heads/"):
+        dst = dst[len("refs/heads/"):]
+    elif dst.startswith("refs/"):
+        return ""
+    name = f"refs/remotes/{remote}/{dst}"
+    code, _ = _git(top, "rev-parse", "--verify", "-q", name, until=until)
+    return None if code == -1 else name if code == 0 else ""
 
 
 def _in_area(touched: set[str], rel_dir: str, areas: list[Path] | None) -> bool:
@@ -1481,8 +1524,9 @@ def below_root_denial(top: Path, rest: list[str] | None, sess: Session, prefixes
                         f"{root} for locks below the repository root ({walk.undetermined_reason}), so it is not "
                         f"allowed. Push one branch or tag as a command of its own, e.g. `git -C {top.as_posix()} push "
                         "origin <branch>`, `git push origin vX.Y.Z` or `git push origin --tags` (not --mirror, no git "
-                        "commit or other command in front of it in the same line). A branch deletion (--delete, "
-                        ":branch) cannot be checked here: ask the user.")
+                        "commit or other command in front of it in the same line). A forced push is read against the "
+                        "remote-tracking ref of its target branch: `git fetch` first; a new branch or tag needs no "
+                        "force. A branch deletion (--delete, :branch) cannot be checked here: ask the user.")
             found += [(root, Path(src) / name) for name, _scope, _legacy, src in walk.hits]
     blocking = [(root, lock) for root, lock in found if decide(lock, "push", prefixes, host, sess) == "block"]
     for root, lock_path in blocking:

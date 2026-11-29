@@ -15,7 +15,7 @@ from tests.test_plugin_lock_guard import bash, denied, project, write_lock  # no
 from tests.test_plugin_lock_guard_push_scope import FOREIGN, TASK, commit, git, repos, scoped  # noqa: E402,F401
 
 UNRESOLVED = lock_guard.UNRESOLVED
-FOLLOW_UP = "T-20261129-107563884 (L5/L6: tree diff per target ref; K2: write and push ways the guard does not see)"
+FOLLOW_UP = "T-20261129-107563884 (K2: write and push ways the guard does not see)"
 
 
 def ps(cmd: str, cwd: Path) -> dict:
@@ -71,9 +71,8 @@ def test_a_push_spelled_with_cmd_carets_is_seen_under_a_foreign_lock(project, pa
     assert denied(payload(project))
 
 
-# --- probes: what a push publishes (L5, L6 deferred; K1 fixed) --------------------------------------------------------
+# --- probes: what a push publishes (L5, L6, K1 fixed) -----------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason=f"L5: `--not --remotes` drops a commit already on origin/feat; {FOLLOW_UP}")
 def test_a_fast_forward_of_main_to_a_published_feature_branch_is_seen(project, repos):
     clone, _ = repos
     commit(clone, TASK, "feature change under system/")
@@ -82,7 +81,6 @@ def test_a_fast_forward_of_main_to_a_published_feature_branch_is_seen(project, r
     assert denied(bash(f"git -C {clone.as_posix()} push origin feat:refs/heads/main", project))
 
 
-@pytest.mark.xfail(strict=True, reason=f"L6: a rewind publishes no new commit but undoes the locked change; {FOLLOW_UP}")
 def test_a_force_rewind_of_main_that_reverts_the_locked_area_is_seen(project, repos):
     clone, _ = repos
     old = git(clone, "rev-parse", "main")
@@ -91,6 +89,104 @@ def test_a_force_rewind_of_main_that_reverts_the_locked_area_is_seen(project, re
     git(clone, "push", "-q", "origin", "main")
     write_lock(clone / "system", "LOCK.txt", **FOREIGN)
     assert denied(bash(f"git -C {clone.as_posix()} push --force origin {old}:refs/heads/main", project))
+
+
+# --- L5/L6 fix: the tree diff per target ref (T-20261129-107563884) ---------------------------------------------------
+
+def test_a_forced_rewind_without_any_lock_passes_even_in_a_tree_too_large_to_walk(project, repos, monkeypatch):
+    clone, _ = repos
+    old = git(clone, "rev-parse", "main")
+    git(clone, "checkout", "-q", "main")
+    commit(clone, TASK, "work on main")
+    git(clone, "push", "-q", "origin", "main")
+    walk_never_completes(monkeypatch)  # as in bach: a push with unknown paths would be denied
+    assert lock_guard.pushed_paths(clone, ["--force", "origin", f"{old}:refs/heads/main"]) == {TASK}
+    assert not denied(bash(f"git -C {clone.as_posix()} push --force origin {old}:refs/heads/main", project))
+    assert not denied(bash(f"git -C {clone.as_posix()} push origin +{old}:main", project))
+
+
+def test_a_new_branch_counts_its_new_commits_only(project, repos, monkeypatch):
+    """A new branch has no remote-tracking ref and moves no branch of the remote: its new commits are all it publishes.
+    A diff against the merge base with main would also count what origin/feat published before (here under system/)."""
+    clone, _ = repos
+    commit(clone, TASK, "published on feat")
+    git(clone, "push", "-q", "origin", "feat")
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    walk_never_completes(monkeypatch)
+    docs = commit(clone, "docs/new.md")
+    assert lock_guard.pushed_paths(clone, ["origin", f"{docs}:refs/heads/fresh"]) == {"docs/new.md"}
+    assert not denied(bash(push_of(clone, docs, "fresh"), project))
+    assert denied(bash(push_of(clone, commit(clone, "system/hub/new.py"), "fresh"), project))
+
+
+def test_a_plain_push_of_a_branch_fast_forwarded_to_published_commits_is_seen(project, repos, monkeypatch):
+    """L5 without refspec: `git push` goes to HEAD@{push}; `git push origin HEAD` to the branch of the same name."""
+    clone, _ = repos
+    commit(clone, TASK, "feature change under system/")
+    git(clone, "push", "-q", "origin", "feat")
+    git(clone, "checkout", "-q", "main")
+    git(clone, "merge", "-q", "--ff-only", "feat")
+    git(clone, "branch", "-q", "-u", "origin/main")
+    walk_never_completes(monkeypatch)
+    assert not denied(bash(f"git -C {clone.as_posix()} push", project))  # no lock: no new denial
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(f"git -C {clone.as_posix()} push", project))
+    assert denied(bash(f"git -C {clone.as_posix()} push origin HEAD", project))
+
+
+def test_a_target_whose_remote_tracking_ref_is_gone(project, repos, monkeypatch):
+    """After `git branch -dr` (a prune, a single-branch clone) an existing branch looks new. A plain push may only move
+    it forward, so its new commits are read as for a new branch; a forced one may overwrite what the clone does not
+    know: unknown paths, the walk decides (a lock below the root denies; a tree too large to walk denies, with a way)."""
+    clone, _ = repos
+    old = git(clone, "rev-parse", "main")
+    git(clone, "push", "-q", "origin", "feat")  # `old` stays known through origin/feat: no new commit in the rewind
+    git(clone, "checkout", "-q", "main")
+    commit(clone, TASK, "locked work on main")
+    git(clone, "push", "-q", "origin", "main")
+    git(clone, "branch", "-q", "-dr", "origin/main")
+    rewind = f"git -C {clone.as_posix()} push --force origin {old}:refs/heads/main"
+    assert lock_guard.pushed_paths(clone, ["--force", "origin", f"{old}:refs/heads/main"]) is None
+    assert lock_guard.pushed_paths(clone, ["origin", f"{old}:refs/heads/main"]) == set()
+    assert not denied(bash(rewind, project))  # no lock: the walk finds none
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(rewind, project))
+    assert denied(bash(push_of(clone, commit(clone, TASK, "more"), "main"), project))  # plain: its new commit
+    (clone / "system" / "LOCK.txt").unlink()
+    walk_never_completes(monkeypatch)
+    reason = lock_guard.pretooluse(bash(rewind, project))["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "`git fetch` first" in reason
+
+
+@pytest.mark.xfail(strict=True, reason="known limit: without its remote-tracking ref an existing branch reads as new")
+def test_a_fast_forward_to_published_commits_of_a_branch_whose_tracking_ref_is_gone_is_seen(project, repos):
+    clone, _ = repos
+    commit(clone, TASK, "feature change under system/")
+    git(clone, "push", "-q", "origin", "feat")
+    git(clone, "branch", "-q", "-dr", "origin/main")
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(f"git -C {clone.as_posix()} push origin feat:refs/heads/main", project))
+
+
+def test_a_moved_tag_is_read_like_a_rewind(project, repos):
+    """Tags have no remote-tracking refs, and git moves one only by force: a forced tag push has unknown paths."""
+    clone, _ = repos
+    old = git(clone, "rev-parse", "main")
+    git(clone, "tag", "v1", commit(clone, TASK, "tagged work"))
+    git(clone, "push", "-q", "origin", "feat", "v1")
+    git(clone, "tag", "-f", "v1", old)
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    for form in ("push --force origin v1", "push origin +refs/tags/v1:refs/tags/v1", "push --force origin --tags",
+                 "push -f --all origin"):
+        assert denied(bash(f"git -C {clone.as_posix()} {form}", project)), form
+    assert not denied(bash(push_of(clone, commit(clone, "docs/t.md"), "x").replace("heads/x", "tags/v2"), project))
+
+
+def test_a_mirror_configuration_is_read_like_the_mirror_option(project, repos):
+    clone, _ = repos
+    assert lock_guard.pushed_paths(clone, ["origin"]) is not None
+    git(clone, "config", "remote.origin.mirror", "true")
+    assert lock_guard.pushed_paths(clone, ["origin"]) is None
 
 
 def test_deleting_a_branch_by_an_empty_source_counts_like_the_delete_option(project, repos):

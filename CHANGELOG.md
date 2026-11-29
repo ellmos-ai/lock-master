@@ -7,6 +7,33 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: tree diff per target ref (T-20261129-107563884, L5/L6)
+
+- What a push publishes was read only from its new commits (`git log ... --not --remotes`). A push without a new commit
+  passed a foreign lock below the root: `git push origin feat:refs/heads/main` once `feat` was on `origin/feat` (L5),
+  and `git push --force origin <old>:refs/heads/main`, which undoes the locked work on `main` (L6).
+- Now, per target branch that has a remote-tracking ref, what its tree changes from that ref to the pushed tip counts
+  too (`git diff --name-only --no-renames -z refs/remotes/<remote>/<dst> <tip>`, in addition to the new commits).
+  Targets: `src:dst`, `src` (same name), `HEAD` (the current branch), and without refspec `HEAD@{push}` (what `git push`
+  updates after `push.default`, the upstream and `remote.*.push`). The new git calls keep the `PUSH_CHECK_SECONDS`
+  budget; a push without any lock is not read any longer than before (bach: below 3 s, see the PR).
+- A target without a remote-tracking ref is a new branch or a tag: a plain push only creates those (git moves a tag
+  only by force, a branch only forward), so the new commits say what it publishes. A diff against the merge base with
+  the default branch is not taken: it would count what other branches published before, and a new branch changes none
+  of them. A forced push (`-f`, `--force`, `--force-with-lease`, `+refspec`, a `+` in `remote.*.push`) to such a target,
+  a forced `--tags`/`--all`/`--branches` and a `remote.*.mirror` configuration may overwrite what the clone does not
+  know: their paths are unknown, the walk decides. A moved tag is therefore read like a rewind.
+- Limits: (1) An existing branch whose remote-tracking ref is gone (`git branch -dr`, a single-branch clone) reads as
+  new: a plain fast-forward of it to commits another branch already published passes (strict xfail test); after a real
+  prune the branch is gone and the reading is right. (2) A forced push against a stale remote-tracking ref does not see
+  what others pushed since the last fetch; `--force-with-lease` without a value refuses exactly that. (3) Only the
+  default fetch refspec is followed for an explicit target (`refs/heads/X` -> `refs/remotes/<remote>/X`); another one
+  reads as no remote-tracking ref. (4) `--all`/`--branches` and `push.default=matching` without force read the HEAD
+  branch's diff only; the other branches keep the reading from their new commits.
+- New denial without a lock: in a tree too large to walk (bach), a forced push to a target without a remote-tracking
+  ref (a new branch pushed with `-f`, a moved tag, `--force --tags`). The message says to fetch first; a new branch or
+  tag needs no force.
+
 ## [1.10.0] - 2026-11-29
 
 ### Tests: `git -C <worktree> push` (T-20261129-979069750)
