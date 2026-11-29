@@ -7,6 +7,56 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: tree diff per target ref (T-20261129-107563884, L5/L6)
+
+- What a push publishes was read only from its new commits (`git log ... --not --remotes`). A push without a new commit
+  passed a foreign lock below the root: `git push origin feat:refs/heads/main` once `feat` was on `origin/feat` (L5),
+  and `git push --force origin <old>:refs/heads/main`, which undoes the locked work on `main` (L6).
+- Now, per target branch that has a remote-tracking ref, what its tree changes from that ref to the pushed tip counts
+  too (`git diff --name-only --no-renames -z refs/remotes/<remote>/<dst> <tip>`, in addition to the new commits).
+  Targets: `src:dst`, `src` (same name), `HEAD` (the current branch), and without refspec `HEAD@{push}` (what `git push`
+  updates after `push.default`, the upstream and `remote.*.push`). The new git calls keep the `PUSH_CHECK_SECONDS`
+  budget; a push without any lock is not read any longer than before (bach: below 3 s, see the PR).
+- A target without a remote-tracking ref is a new branch or a tag: a plain push only creates those (git moves a tag
+  only by force, a branch only forward), so the new commits say what it publishes. A diff against the merge base with
+  the default branch is not taken: it would count what other branches published before, and a new branch changes none
+  of them. A forced push (`-f`, `--force`, `--force-with-lease` with a value, `+refspec`, a `+` in `remote.*.push`) to
+  such a target, a forced `--tags`/`--all`/`--branches` and a `remote.*.mirror` configuration may overwrite what the
+  clone does not know: their paths are unknown, the walk decides. A moved tag is therefore read like a rewind.
+- Fix round after the second-instance review: (B1) a forced push without refspec that pushes more than the HEAD
+  branch (`push.default=matching`, any `remote.*.push`) has unknown paths, and a `+` counts in every value of a
+  multi-valued `remote.*.push`, not only the last; before, `git push -f` with `matching` rewound `main` from a feature
+  branch unseen. (B2) A destination spelled `heads/main` is `refs/heads/main`, as git matches it (`refs/%s` first);
+  before, `git push origin feat:heads/main` and `git push origin heads/main` passed L5. (Lease) A bare
+  `--force-with-lease` (no value, no `-f`/`--force`/`+`) is not forced for a refspec's target: git moves the target
+  only from the value of its remote-tracking ref, and one without such a ref only when the remote has none, so the
+  diff or the new commits are exact and no walk is needed. Only with the default fetch refspec and without
+  `remote.*.push` or `push.default=upstream` (they map targets in ways not read here); a lease still counts as forced
+  for `--tags`/`--all`/`--branches` and for B1, and not at all for a push without refspec (`push.autoSetupRemote` may
+  lease where `HEAD@{push}` has no ref). (K1) `--force-if-includes` is a plain push flag (it only adds a check).
+- Limits: (1) An existing branch whose remote-tracking ref is gone (`git branch -dr`, a single-branch clone) reads as
+  new: a plain fast-forward of it to commits another branch already published passes (strict xfail test); after a real
+  prune the branch is gone and the reading is right. (2) A push with `-f`/`--force`/`+` against a stale remote-tracking
+  ref does not see what others pushed since the last fetch (another clone, the Mac, a merge on GitHub) and can undo it
+  (strict xfail); a bare `--force-with-lease` refuses exactly that. (3) Only the default fetch refspec is followed for
+  an explicit target (`refs/heads/X` -> `refs/remotes/<remote>/X`); another one reads as no remote-tracking ref (strict
+  xfail), and a lease there counts as forced. (4) `--all`/`--branches` and `push.default=matching` without force read
+  the HEAD branch's diff only; the other branches keep the reading from their new commits (strict xfail). (5) Without
+  refspec, `remote.*.push` mapping another branch than HEAD's, and `push.autoSetupRemote` for a branch without
+  upstream, read as a target without remote-tracking ref (strict xfails). (6) A refspec without colon that
+  `push.default=upstream` or `remote.*.push` maps to another branch (`git push origin work` -> `main`) is read as the
+  same-named branch (strict xfail).
+- New denial without a lock: in a tree too large to walk (bach), a push with `-f`/`--force`/`+` to a target without a
+  remote-tracking ref (a new branch, a moved tag, `--force --tags`). The message says to fetch first or to use
+  `--force-with-lease`; a new branch or tag needs no force.
+- New denial under a lock: a branch rebased onto `origin/main` after `main` got a change in the locked area, pushed
+  with `--force-with-lease`. Its tree diff against its remote-tracking ref holds that change, though `main` already
+  published it. Kept on purpose: the diff cannot tell content the target takes over from the default branch from
+  content new to it, and leaving out what equals the default branch would reopen L6 on any other branch
+  (`git push -f origin main:<their-branch>` undoes their work there and equals `main` everywhere). The same reading
+  already applied to `git merge origin/main` (a merge counts against each parent). Way out: push the rebased branch
+  under a new name, or wait for the lock.
+
 ## [1.10.0] - 2026-11-29
 
 ### Tests: `git -C <worktree> push` (T-20261129-979069750)
