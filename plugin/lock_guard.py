@@ -1480,8 +1480,8 @@ def pretooluse(payload: dict) -> dict | None:
     for op, path, rest in calls(payload):
         if path == UNRESOLVED and op == "edit" and payload.get("tool_name") == "PowerShell":
             # As in Bash, where file writes are not read at all: only a foreign lock on the working directory (or
-            # its repository) stops a write whose path cannot be read. A variable path from a free directory into
-            # a locked one is not seen (known limit).
+            # its repository) stops a write whose path cannot be read. Such a path from a free directory into a
+            # locked one (a variable, pipeline input, iex) is not seen (known limit).
             cwd = Path(payload.get("cwd") or os.getcwd())
             locks, top = lu.active_locks_for_path(cwd), lu.git_worktree_top_dir(cwd)
             if top is not None and top.resolve() != cwd.resolve():

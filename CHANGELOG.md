@@ -62,8 +62,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `Invoke-Expression`/`iex`/`Invoke-Command`/`icm`, `powershell -EncodedCommand`, Start-Process with arguments that are
   not plain, the stop-parsing token `--%`, a static call on `[IO.File]`/`[System.IO.Directory]` (`[regex]::Replace`
   is none). `powershell -Command <text>` is read as a script of its own; `Tee-Object -Variable` writes no file.
-- Known limit: a variable path from a working directory without a foreign lock into a locked folder is not seen
-  (`$p = 'C:/locked/a'; Set-Content $p x`), as in Bash (xfail test).
+- Known limit: such a write is checked against the locks of the working directory only, so from a directory without a
+  foreign lock it is not seen when it reaches a locked folder elsewhere or below (a variable `$p = 'C:/locked/a';
+  Set-Content $p x`, pipeline input `gci locked | Remove-Item`, `iex`), as in Bash (xfail test).
 - Not covered, as in Bash: robocopy/xcopy, `cmd /c` and other native tools (`cmd /c g^it pu^sh` was never seen),
   `Set-Alias`/functions that rename a write command, `Export-*`, `Invoke-WebRequest -OutFile`, `Expand-Archive`,
   `New-Object IO.StreamWriter`, `Set-ItemProperty`, text that a script file contains (follow-up ticket). The hook guards
