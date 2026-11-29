@@ -738,6 +738,7 @@ def blocking_locks(op: str, path: Path, session: Session | None = None, locks: l
 
 PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--no-verify", "--progress"}
 REMOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+PUSH_HEAD_MODES = {"simple", "current", "upstream", "tracking"}  # push.default modes that push the current branch only
 
 
 def _git(repo: Path, *args: str) -> str | None:
@@ -764,6 +765,11 @@ def pushed_files(repo: Path, rest: list[str] | None) -> set[str] | None:
     remote = words[0]
     if not _git(repo, "config", "--get", f"remote.{remote}.url"):
         return None
+    if not words[1:]:  # no refspec: git pushes HEAD only under the default modes; `matching` or a configured
+        # `remote.<name>.push` publishes other branches too, which reading HEAD alone would miss (fail-open)
+        mode = (_git(repo, "config", "--get", "push.default") or "simple").strip().lower()
+        if mode not in PUSH_HEAD_MODES or _git(repo, "config", "--get-all", f"remote.{remote}.push"):
+            return None
     tips = []
     for spec in words[1:] or ["HEAD"]:
         src = spec.lstrip("+").split(":", 1)[0]
