@@ -2,8 +2,9 @@
 
 Modes (first argument):
   pretooluse  -- deny Edit/Write/MultiEdit/NotebookEdit on paths covered by a
-                 foreign active lock, and `git push` from a locked project.
-                 Bash and PowerShell: a push as above; the
+                 foreign active lock, and `git push` from a locked project (a
+                 lock below the repository root counts when the push publishes
+                 what it covers). Bash and PowerShell: a push as above; the
                  PowerShell tool's file-writing commands (Set-Content, Remove-Item,
                  `>` ... see PS_WRITES) are checked like an edit.
   session     -- report the active locks that affect the session's working
@@ -63,6 +64,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1293,6 +1295,102 @@ def deny(reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+GIT_TIMEOUT = 10  # seconds for one git call that reads the repository
+SUBTREE_SCAN_SECONDS = 8.0  # the walk for locks below the repository root; the hook itself times out after 20
+PUSH_FLAGS = re.compile(r"-[ufqv]+|--(?:set-upstream|force|force-with-lease(?:=.*)?|quiet|verbose|no-verify|progress|"
+                        r"atomic|thin|no-thin)")  # the push options that change neither what nor where is pushed
+
+
+def _git(top: Path, *args: str) -> tuple[int, str]:
+    try:
+        done = subprocess.run(["git", "-C", str(top), *args], capture_output=True, timeout=GIT_TIMEOUT,
+                              creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+    return done.returncode, done.stdout.decode("utf-8", "surrogateescape")
+
+
+def pushed_paths(top: Path, rest: list[str] | None) -> set[str] | None:
+    """The repository-relative paths (posix, case-folded) the commits of one push would publish, or None when that
+    cannot be said and the caller must assume everything. Only the plain forms are modelled: one configured remote
+    (named, or left out), refspecs that name a commit, no option beyond PUSH_FLAGS; without refspec the HEAD branch
+    when push.default says so, else every branch and tag. The commits are those no remote-tracking branch has yet; the
+    paths are what each of them changes (merges against each parent, renames as both sides)."""
+    if rest is None:
+        return None
+    words = [w for w in rest if not PUSH_FLAGS.fullmatch(w)]
+    if any(w.startswith("-") for w in words):  # --all, --tags, --mirror, --delete, -o, --repo, ...
+        return None
+    code, remotes = _git(top, "remote")
+    if code or len(remotes.split()) != 1 or (words and words[0] != remotes.split()[0]):
+        return None  # a second remote may already hold commits this one does not; a URL is another repository
+    tips = []
+    for spec in words[1:]:
+        source = spec.lstrip("+").partition(":")[0]
+        if not source:  # `:branch` deletes it and publishes no commit
+            continue
+        code, sha = _git(top, "rev-parse", "--verify", "-q", source + "^{commit}") if not any(
+            ch in source for ch in "*?[^~") else (-1, "")
+        if code:
+            return None
+        tips.append(sha.strip())
+    if not words[1:]:
+        code, config = _git(top, "config", "--get-regexp", r"^(push\..*|remote\..*\.(push|mirror))$")
+        if code not in (0, 1):
+            return None
+        keys = {line.split(None, 1)[0].lower(): (line.split(None, 1) + [""])[1].strip().lower()
+                for line in config.splitlines() if line.strip()}
+        tips = ["HEAD"] if all(k == "push.default" and v in ("simple", "current", "upstream", "tracking")
+                               for k, v in keys.items()) else ["--branches", "--tags"]
+    if not tips:
+        return set()
+    code, names = _git(top, "log", "--format=", "--name-only", "-m", "--no-renames", "-z", *tips, "--not", "--remotes")
+    if code:
+        return None
+    return {n.strip("\n").replace("\\", "/").casefold() for n in names.split("\0") if n.strip("\n")}
+
+
+def _in_area(touched: set[str], rel_dir: str, areas: list[Path] | None) -> bool:
+    """Does one of the paths lie in the lock's directory (areas None) or in one of its protected areas?"""
+    bases = [rel_dir] if areas is None else [f"{rel_dir}/{a.as_posix()}" for a in areas]
+    bases = [b.casefold().strip("/") for b in bases]
+    return any(t == b or t.startswith(b + "/") for t in touched for b in bases)
+
+
+def below_root_denial(top: Path, rest: list[str] | None, sess: Session, prefixes: list[str], host: str) -> str | None:
+    """Deny reason when a foreign lock BELOW the repository root (in a subfolder, also of the main clone of a worktree)
+    covers what the push publishes (T-20261129-687603671). The locks at and above the root block every push as ever;
+    here the pushed paths decide, because a lock in docs/ is no reason to stop a push that touches only src/. An
+    incomplete walk (limit, timeout, an unreadable folder, a directory link out of the tree) denies: undetermined is
+    never free."""
+    import lock_scan  # the walk `--check-dir` is built on; imported here, the other modes never need it
+
+    roots = [top]
+    main = lu.worktree_main_dir(top)
+    if main is not None and main.is_dir():
+        roots.append(main)
+    blocking = []
+    for root in roots:
+        found = lock_scan._descendant_locks(root, datetime.now(), limit=lock_scan.CHECK_DIR_MAX_DESCENDANTS_CEILING,
+                                            time_limit=SUBTREE_SCAN_SECONDS)
+        if not found.complete:
+            return (f"lock-master: could not look through {top} for locks below the repository root "
+                    f"({found.undetermined_reason}), so this push is not allowed. Run it again, or ask the user.")
+        blocking += [(root, Path(src) / name) for name, _scope, _legacy, src in found.hits
+                     if decide(Path(src) / name, "push", prefixes, host, sess) == "block"]
+    if not blocking:
+        return None
+    touched = pushed_paths(top, rest)
+    for root, lock_path in blocking:
+        rel = lock_path.parent.resolve().relative_to(root.resolve()).as_posix()
+        if touched is None or _in_area(touched, rel, lu.protected_relative_paths(lock_path)):
+            what = ("could not read which files this push publishes (the line may change the repository first, or "
+                    "the push is not a plain one)" if touched is None else "this push publishes files inside its area")
+            return (f"lock-master: a foreign active lock below the repository root covers this push from {top}: "
+                    f"{what}. Do not work around it; coordinate with the holder or the user. " + describe(lock_path))
+    return None
+
+
 def pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
     for op, path, rest in calls(payload):
@@ -1325,6 +1423,10 @@ def pretooluse(payload: dict) -> dict | None:
                            + (f": {sess.worker or sess.name}" if sess.worker or sess.name else "")
                            + "); otherwise another session took the area.")
             return deny(reason)
+        if top is not None:  # a push: locks below the root count when the push publishes what they cover
+            reason = below_root_denial(top, rest, sess, prefixes, host)
+            if reason:
+                return deny(reason)
         if op != "edit":
             continue
         try:

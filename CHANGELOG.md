@@ -7,6 +7,26 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: locks below the repository root (T-20261129-687603671)
+
+- A push now also reads the active locks BELOW the repository root (a `LOCK.*.txt` in `docs/`, `system/`, ...; for a
+  worktree also those of its main clone), found with the walk `lock_scan --check-dir` is built on (no second
+  implementation). A foreign lock there stops the push when the pushed commits change a path in its area: the
+  lock's folder, or its `protected_paths` relative to that folder. Own locks, expired ones and locks for another
+  operation do not count. Before, such a lock was seen only from a push inside its own folder (xfail test J).
+- The pushed paths are read, not guessed: the commits no remote-tracking branch has yet (`git log --name-only -m
+  --no-renames <tips> --not --remotes`). Only the plain forms are modelled: one configured remote, left out or named;
+  refspecs that name a commit; the options `-u -f -q -v --force-with-lease --no-verify --atomic ...`; without a
+  refspec the HEAD branch when `push.default` is simple/current/upstream and no `remote.*.push/mirror` is set, else every
+  branch and tag. Everything else (`--all`, `--tags`, `--mirror`, `--delete`, `-o`, a URL, a second remote, a wildcard or
+  unknown refspec, a failing git call) is assumed to publish everything: a lock below the root then blocks.
+  The same when the line itself could move the repository before the push runs (`git commit`, `checkout`, `fetch`,
+  `config`, any other command in front of it).
+- The walk is fail-closed: more than the limit of folders, a timeout (8 s), an unreadable folder or a directory link
+  out of the tree denies the push, whether or not a lock was seen (`undetermined` is never free).
+- Unchanged: locks at and above the root still block every push from the repository (a scoped lock too), see
+  T-20261129-540562732 for the deferred diff-aware relaxation of those.
+
 ### Plugin guard: the PowerShell tool (T-20261129-701866511)
 
 - The hook matcher is now `Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell`. A worker that the hook stopped in Bash
@@ -51,7 +71,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   can create a script a later line runs.
 - `${X=v}` and `${X:=v}` count as an unsafe assignment: they set a variable behind the check's back.
 - A push from a subfolder of a repository also reads the locks of the repository root (it publishes the whole
-  repository). Known and unchanged: a lock in a subfolder is not seen from a push at the root (xfail, T-20261129-687603671).
+  repository). A lock in a subfolder was not seen from a push at the root (closed in T-20261129-687603671, above).
 - At that time the plugin hook did not see PowerShell tool calls (closed in T-20261129-701866511, above). The standalone
   guard `reference/lock_push_guard.py` (settings matcher `Bash|PowerShell`) reads them, for `LOCK.user*`/`LOCK.until*` only.
 
