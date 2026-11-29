@@ -103,6 +103,7 @@ PUSH_OPS = {"push", "git-push", "publish", "all", "*"}
 UNRESOLVED = Path("<unresolved>")
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_./:\\@+,=-]+$")
 EXPANSION = re.compile(r"\$\(\.\.\.\)|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*")  # as the lexer leaves them
+ASSIGNING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:?=")  # the inside of ${X=v} / ${X:=v}
 PYTHON = re.compile(r"^(python|pythonw|py)(3(\.\d+)?)?$")
 PYTHON_FLAGS = re.compile(r"^-[BEIOPSbdqsuvR]+$")  # interpreter flags without a value; -X and -W take one
 # Assignments that can move a push to another repository or change how `cd`/`git` resolve (GIT_* by prefix).
@@ -449,6 +450,7 @@ class _Lexer:
             end = s.find("}", i)
             if end < 0 or any(ch in s[i + 2:end] for ch in "$`'\"\\{("):
                 raise _Unsupported("nested parameter expansion")
+            self.odd = self.odd or bool(ASSIGNING.match(s[i + 2:end]))  # ${X:=v} sets X behind the push check's back
             out.append(s[i:end + 1])
             self.i = end + 1
         else:
@@ -583,7 +585,8 @@ def _script_argument_start(cmd: _Cmd, h: int) -> int | None:
             i += 1
         else:
             break
-    if i < len(words) and cmd.literal[i] and words[i].lower().endswith(".py") and not _mentions(words[i]):
+    if (i < len(words) and cmd.literal[i] and not words[i].startswith("-") and words[i].lower().endswith(".py")
+            and not _mentions(words[i])):  # `-c<code>#.py` is code, not a script
         return i + 1
     return None
 
@@ -624,10 +627,12 @@ def _push_target(cmd: _Cmd, h: int, sub: int, chain: list[str] | None, here: Pat
     if (not top or h or chain is None or cmd.bodies or not all(cmd.literal[:sub + 1]) or any(cmd.subs[:sub + 1])
             or any(w.startswith(("--receive-pack", "--exec")) for w in rest)
             or any(_unsafe_argument(w, lit) for w, lit in zip(rest, cmd.literal[sub + 1:]))
-            or any(not lit and (any(f["vars"].get(n) is False for n in VAR_REF.findall(w))
+            or any(not lit and (any(n == "_" or f["vars"].get(n) is not True for n in VAR_REF.findall(w))
                                 or not all(_safe_rev_parse(s) for s in subs))
                    for w, lit, subs in zip(rest, cmd.literal[sub + 1:], cmd.subs[sub + 1:]))):
-        return UNRESOLVED  # last: a variable this line set to an option, or a `$(...)` that is no rev-parse
+        # last: a variable this line did not set to a safe value ($_, ${IFS}, the environment -- any of them can
+        # split into or carry --receive-pack), or a `$(...)` that is no rev-parse
+        return UNRESOLVED
     target = here.resolve()
     for value in chain:
         target = _directory(target, value)
@@ -706,6 +711,9 @@ def _scoped_line(cmds: list[_Cmd]) -> bool:
         if h or c.bodies or any(c.subs) or not (
                 kind in ("cd", "push") or (kind == "data" and name in DATA_COMMANDS and name != "tee")):
             return False
+        if any((op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-"))) and t != "/dev/null"
+               for op, t in c.redirects):
+            return False  # `echo <sha> > .git/refs/heads/x` before the push changes what it sends
     return True
 
 
@@ -799,12 +807,22 @@ def blocking_locks(op: str, path: Path, session: Session | None = None, locks: l
 PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress"}  # not --no-verify: it skips
 # the host's own pre-push gate, a scoped lock should not wave that through
 REMOTE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+HEX = re.compile(r"^[0-9a-f]{7,64}$")  # an object id as agents write it (a root ref name is upper case)
+MAX_REFSPECS = 4  # beyond that a scoped lock stays blocking: the git calls must fit into the hook's 20 s
+GIT_BUDGET = 12.0  # seconds for all _git calls of one pretooluse run; a hook that times out does not block the tool
+_deadline: float | None = None  # set by pretooluse
+_run: dict = {}  # per pretooluse run: what a push publishes, once per push and not once per lock
 
 
 def _git(repo: Path, *args: str) -> str | None:
-    """stdout of `git -C repo args`, None on any failure (the callers then stay fail-closed)."""
+    """stdout of `git -C repo args`, None on any failure or when the run's budget is spent (callers fail closed)."""
+    timeout = 8.0
+    if _deadline is not None:
+        timeout = min(timeout, _deadline - time.monotonic())
+        if timeout <= 0:
+            return None
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=8,
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=timeout,
                               creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -813,10 +831,11 @@ def _git(repo: Path, *args: str) -> str | None:
 
 def pushed_files(repo: Path, rest: list[str] | None) -> set[str] | None:
     """Repository-relative paths the commits of `git push <remote> [<refspec>...]` would newly publish: every file a
-    commit reachable from the pushed refs touches that no remote-tracking ref of that remote reaches (a stale
-    tracking ref only adds files). None when that is not certain: no explicit configured remote, an option beyond
-    PUSH_FLAGS (--force, --all, --delete, --tags ...), a delete or pattern refspec, a variable, a ref that does not
-    resolve here."""
+    commit reachable from the pushed refs touches that no remote-tracking ref of that remote reaches. The local
+    tracking refs are trusted: one that is behind the remote only adds files, one that is AHEAD of it (update-ref, a
+    rewound remote, a deleted branch never pruned) hides files. None when that is not certain: no explicit configured
+    remote, an option beyond PUSH_FLAGS (--force, --all, --delete, --tags ...), a delete or pattern refspec, more than
+    MAX_REFSPECS refspecs, a variable, a ref that does not resolve here or a source name git push reads elsewhere."""
     if not rest or any(w.startswith("-") and w not in PUSH_FLAGS for w in rest):
         return None
     words = [w for w in rest if w not in PUSH_FLAGS]
@@ -824,7 +843,7 @@ def pushed_files(repo: Path, rest: list[str] | None) -> set[str] | None:
         return None
     remote = words[0]
     # Without a refspec push.default (matching), remote.<r>.push or remote.<r>.mirror decide what goes, not HEAD.
-    if len(words) < 2 or not _git(repo, "config", "--get", f"remote.{remote}.url") \
+    if len(words) < 2 or len(words) > 1 + MAX_REFSPECS or not _git(repo, "config", "--get", f"remote.{remote}.url") \
             or _git(repo, "config", "--get-regexp", rf"^remote\.{re.escape(remote)}\.(push|mirror)$") is not None:
         return None
     files: set[str] = set()
@@ -832,9 +851,16 @@ def pushed_files(repo: Path, rest: list[str] | None) -> set[str] | None:
         src, colon, dst = spec.partition(":")
         if not src or src.startswith("+"):
             return None  # delete, or `+`: a forced update like --force
-        tip = _git(repo, "rev-parse", "--verify", "--quiet", f"{src}^{{commit}}")
+        # git push matches a plain name against refs/ only; rev-parse reads $GIT_DIR/<name> first. A root ref of
+        # that name (`.git/SHADOW` beside the branch SHADOW) would show this check another commit than the push sends.
+        # Measured: an ambiguous name prints no full name at all, a root ref only its bare name.
+        lines = (_git(repo, "rev-parse", f"{src}^{{commit}}", "--symbolic-full-name", src) or "").split()
+        tip = lines[0] if lines else None
+        named = lines[1] if len(lines) == 2 else ""
+        if not ((len(lines) == 1 and HEX.match(src)) or named == "HEAD" or named.startswith("refs/")):
+            return None
         if not colon:
-            dst = (_git(repo, "symbolic-ref", "-q", "HEAD") or "").strip() if src == "HEAD" else src
+            dst = (_git(repo, "symbolic-ref", "-q", "HEAD") or "").strip() if src in ("HEAD", "@") else src
         if not tip or not dst:
             return None
         branch = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else None if dst.startswith("refs/") else dst
@@ -845,7 +871,8 @@ def pushed_files(repo: Path, rest: list[str] | None) -> set[str] | None:
             base = [have.strip()]
         else:  # ponytail: a new ref, so any tracking ref of the remote counts (a stale or hand-made one hides files)
             base = [f"--remotes={remote}"]
-        out = _git(repo, "--no-replace-objects", "-c", "log.showRoot=true", "-c", "diff.relative=false", "log", "-z",
+        out = _git(repo, "--no-replace-objects", "-c", "log.showRoot=true", "-c", "diff.relative=false", "-c",
+                   "log.diffMerges=separate", "log", "-z",  # log.diffMerges=off would hide a merge's own changes
                    "--name-only", "--format=", "-m", "--no-renames", tip.strip(), "--not", *base)
         if out is None:
             return None
@@ -861,8 +888,16 @@ def scoped_clear(lock_path: Path, repo: Path, rest: list[str] | None) -> bool:
     if lu.is_user_lock(lock_path, data) or lu.is_until_lock(lock_path, data) or lu.is_condition_lock(lock_path, data):
         return False
     areas = lu.protected_relative_paths(lock_path)
-    files = pushed_files(repo, rest) if areas else None
-    top = _git(repo, "rev-parse", "--show-toplevel") if files is not None else None
+    if not areas:
+        return False
+    key = (str(repo), tuple(rest or ()))
+    cached = _run.get(key) if _deadline is not None else None
+    if cached is None:
+        files = pushed_files(repo, rest)
+        cached = (files, _git(repo, "rev-parse", "--show-toplevel") if files is not None else None)
+        if _deadline is not None:
+            _run[key] = cached
+    files, top = cached
     if files is None or not top:
         return False
     try:
@@ -1164,6 +1199,16 @@ def deny(reason: str) -> dict:
 
 
 def pretooluse(payload: dict) -> dict | None:
+    global _deadline
+    _deadline = time.monotonic() + GIT_BUDGET
+    try:
+        return _pretooluse(payload)
+    finally:
+        _deadline = None
+        _run.clear()
+
+
+def _pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
     scanned = None
     for n, (op, path) in enumerate(targets(payload)):

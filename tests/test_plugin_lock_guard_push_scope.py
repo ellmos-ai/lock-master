@@ -38,9 +38,12 @@ def commit(repo: Path, rel: str, text: str = "x") -> str:
 def test_variable_or_substitution_in_a_refspec_resolves(project, clone_and_worktree):
     clone, wt = clone_and_worktree
     c, w = clone.as_posix(), wt.as_posix()
-    assert lock_guard.push_dirs("git push origin $SHA:refs/heads/b", wt) == [wt.resolve()]
-    for cmd in (f"cd {w} && git push origin $SHA:refs/heads/b", f"git -C {w} push origin ${{SHA}}:refs/heads/b",
-                f'git -C {w} push origin "$SHA:refs/heads/b" 2>&1 | tail -3',
+    assert lock_guard.push_dirs("SHA=abc; git push origin $SHA:refs/heads/b", wt) == [wt.resolve()]
+    # re-review: a variable this line does not set ($SHA from the environment, $_, ${IFS}) stays unresolved
+    assert lock_guard.push_dirs("git push origin $SHA:refs/heads/b", wt) == [UNRESOLVED]
+    for cmd in (f"SHA=abc && cd {w} && git push origin $SHA:refs/heads/b",
+                f"SHA=abc; git -C {w} push origin ${{SHA}}:refs/heads/b",
+                f'SHA=abc; git -C {w} push origin "$SHA:refs/heads/b" 2>&1 | tail -3',
                 f"SHA=$(git rev-parse HEAD) && cd {w} && git push origin $SHA:refs/heads/b",
                 f"SHA=abc; B=side; git -C {w} push origin $SHA:refs/heads/$B"):
         assert lock_guard.push_dirs(cmd, project) == [wt.resolve()], cmd
@@ -84,7 +87,7 @@ def test_interpreters_without_a_plain_script_stay_checked(project, cmd):
 
 def test_foreign_lock_still_denies_a_variable_refspec(project, clone_and_worktree):
     clone, wt = clone_and_worktree
-    cmd = f"cd {wt.as_posix()} && git push origin $SHA:refs/heads/side"
+    cmd = f"SHA=$(git rev-parse HEAD) && cd {wt.as_posix()} && git push origin $SHA:refs/heads/side"
     assert not denied(bash(cmd, project))
     write_lock(clone, "LOCK.txt", **FOREIGN)
     assert denied(bash(cmd, project))
@@ -162,7 +165,8 @@ def test_scoped_lock_in_the_main_clone_covers_the_worktrees_files(project, repos
 @pytest.mark.parametrize("form", [
     "git push", "git push --force origin {sha}:refs/heads/b",
     "git push --all origin", "git push --tags origin", "git push origin --delete b", "git push origin :b",
-    "git push origin {sha}:refs/heads/b {sha}:refs/heads/c --force-with-lease", "git push origin $SHA:refs/heads/b",
+    "git push origin {sha}:refs/heads/b {sha}:refs/heads/c --force-with-lease",
+    "SHA={sha}; git push origin $SHA:refs/heads/b",
     "git push file:///nowhere {sha}:refs/heads/b", "git push nosuchremote {sha}:refs/heads/b",
     "git push origin 0123456789abcdef0123456789abcdef01234567:refs/heads/b",
     "git push origin $(git rev-parse HEAD):refs/heads/b",
