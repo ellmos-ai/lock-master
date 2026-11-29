@@ -7,6 +7,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-11-29
+
+### Tests: `git -C <worktree> push` (T-20261129-979069750)
+
+- No change to the guard. The reported denial of `git -C <worktree> push origin <sha>:refs/heads/<b> 2>&1 | tail -4`
+  ("could not resolve the repository of this git push") came from the installed plugin 1.8.3, which took every push
+  followed by a pipe as unresolved, with `-C` and with `cd` alike; `-C <worktree>` itself resolved there too. Since
+  #45 (1.9.0) both resolve. New tests in `tests/test_plugin_guard_git_c_worktree.py` pin that line and add what #71
+  brings to a worktree: the PowerShell tool, `-C` to a subfolder of the worktree, and foreign locks at the root and in
+  a subfolder of the worktree or of its main clone. A deny must name the lock, so a push the guard cannot resolve does
+  not pass such a test for the wrong reason. Against v1.8.3 the ALLOW tests fail (negative control).
+
 ### Plugin guard: locks below the repository root (T-20261129-687603671)
 
 - A push now also reads the active locks BELOW the repository root (a `LOCK.*.txt` in `docs/`, `system/`, ...; for a
