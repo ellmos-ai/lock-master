@@ -1441,6 +1441,26 @@ def _pointer_repo_name(pointer: dict) -> str | None:
     return clone.name if clone else None
 
 
+def _pointer_overlay_names(pointer: dict | None) -> set[str]:
+    """Lower-cased repo names of the `overlays[]` a mirror pointer declares.
+
+    A mirror may carry a second repository additively (REPO-POINTER-SCHEMA.md,
+    `overlays[]`); that repository's clone then has the mirror as its twin. Only
+    entries that name a `repo_id` count; anything malformed is skipped, so a
+    broken `overlays[]` can never CREATE a twin -- the clone stays unmapped."""
+    entries = pointer.get("overlays") if isinstance(pointer, dict) else None
+    if not isinstance(entries, list):
+        return set()
+    names: set[str] = set()
+    for entry in entries:
+        raw = entry.get("repo_id") if isinstance(entry, dict) else None
+        if isinstance(raw, str):
+            tail = raw.strip().rstrip("/").split("/")[-1]
+            if tail:
+                names.add(tail.lower())
+    return names
+
+
 def _path_key(p: Path) -> str:
     """Comparable form of a path: absolute, normalized, case-insensitive.
 
@@ -1623,11 +1643,16 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             if declared is None:
                 return [], ("pointer-dataless" if pointer is None and pointer_is_dataless(directory)
                             else "index-unresolved")
+            # The mirror's own pointer names its base clone. The clone of a
+            # declared overlay repository is a different path by design, so the
+            # base-path comparison below must not reject it -- but only when the
+            # pointer itself names exactly this repository as an overlay.
+            is_overlay = lookup_ancestor.name.lower() in _pointer_overlay_names(pointer)
             if declared.is_absolute():
-                if _path_key(declared) != _path_key(lookup_ancestor):
+                if _path_key(declared) != _path_key(lookup_ancestor) and not is_overlay:
                     return [], "index-unresolved"
             elif os.name != "nt" and re.match(r"^[A-Za-z]:[\\/]", str(declared)):
-                if not repo_name or repo_name.lower() != lookup_ancestor.name.lower():
+                if (not repo_name or repo_name.lower() != lookup_ancestor.name.lower()) and not is_overlay:
                     return [], "index-unresolved"
             else:
                 return [], "index-unresolved"
@@ -1792,6 +1817,12 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
         by_name.setdefault(name, [])
         if str(d) not in by_name[name]:
             by_name[name].append(str(d))
+        # Overlay repositories mirrored into this directory have it as twin too.
+        # Their names are indexed from the pointer, so no hand entry is needed.
+        for overlay_name in _pointer_overlay_names(pointer):
+            by_name.setdefault(overlay_name, [])
+            if str(d) not in by_name[overlay_name]:
+                by_name[overlay_name].append(str(d))
     result = {
         "schema": TWIN_INDEX_SCHEMA,
         "producer_host": host,

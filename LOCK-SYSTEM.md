@@ -889,6 +889,10 @@ remains undetermined unless it carries an explicit **no-mirror declaration**
 `twin_resolution.no_mirror_manifests` such as `.SYNC/<slot>/repos.json` entries
 with `"no_mirror": true` / `"mirror_mode": "no-mirror"`, or a `REPO.pointer.json`
 with `"no_mirror": true`); for a host with no mirrors at all, omit `twin_resolution`.
+A clone of a repository that a mirror carries additively gets that mirror as its twin
+without a hand entry: the mirror's `REPO.pointer.json` lists it in `overlays[]`
+(`repo_id`), and `lock_scan.py --write-cache` indexes the repository name from there. An
+absent or malformed `overlays[]` creates no twin; the clone stays undetermined.
 The index is a snapshot of declared pointers, not proof that no new mirror was
 created after its scan. Refresh after topology changes; no time-to-live value
 can by itself prove the absence of a new mirror.
