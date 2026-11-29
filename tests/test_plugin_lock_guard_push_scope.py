@@ -10,7 +10,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin"))
 
 import lock_guard  # noqa: E402
-from tests.test_plugin_lock_guard import bash, clone_and_worktree, denied, git_run, project, write_lock  # noqa: E402,F401
+import tests.test_plugin_lock_guard as _base  # noqa: E402
+from tests.test_plugin_lock_guard import bash, denied, git_run, write_lock  # noqa: E402,F401
+
+# Re-export the shared fixtures as plain module attributes: pytest discovers them by attribute, and ruff no longer
+# reports every test parameter of the same name as a redefinition of an unused import (F811).
+project = _base.project
+clone_and_worktree = _base.clone_and_worktree
 
 UNRESOLVED = lock_guard.UNRESOLVED
 FOREIGN = dict(owner="codex@OTHERHOST", host="OTHERHOST")
@@ -224,3 +230,26 @@ def test_pushed_files_reads_the_commits_a_push_would_publish(project, repos):
     assert lock_guard.pushed_files(clone, ["origin", "--force"]) is None
     assert lock_guard.pushed_files(clone, ["origin", "nosuchref"]) is None
     assert lock_guard.pushed_files(clone, None) is None and lock_guard.pushed_files(clone, []) is None
+
+
+@pytest.mark.parametrize("config", [("push.default", "matching"), ("remote.origin.push", "refs/heads/*:refs/heads/*")])
+def test_a_push_without_refspec_that_publishes_other_branches_stays_blocked(project, repos, config):
+    """`git push origin` without a refspec publishes what push.default / remote.<name>.push decide; with `matching` or a
+    configured push refspec that includes another branch, here `feat` with a change to the protected file (was
+    fail-open). The guard therefore treats every push without a refspec as unresolved and keeps the lock blocking."""
+    clone, _ = repos
+    scoped(clone)
+    commit(clone, TASK, "on feat")
+    git(clone, "push", "-q", "origin", "feat")
+    commit(clone, TASK, "unpublished change on feat")
+    git(clone, "checkout", "-q", "main")
+    commit(clone, "docs/free.md")
+    assert lock_guard.pushed_files(clone, ["origin", "main"]) == {"docs/free.md"}
+    assert denied(bash(f"cd {clone.as_posix()} && git push origin", project))  # no refspec: fail-closed in any mode
+    git(clone, "config", *config)
+    assert lock_guard.pushed_files(clone, ["origin"]) is None
+    assert denied(bash(f"cd {clone.as_posix()} && git push origin", project))
+    if config[0] == "push.default":  # an explicit refspec is still read; a configured remote.<name>.push stays closed
+        assert not denied(bash(f"cd {clone.as_posix()} && git push origin main", project))
+    else:
+        assert denied(bash(f"cd {clone.as_posix()} && git push origin main", project))

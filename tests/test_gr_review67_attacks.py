@@ -12,8 +12,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin"))
 
 import lock_guard  # noqa: E402
-from tests.test_plugin_lock_guard import bash, denied, project, write_lock  # noqa: E402,F401
-from tests.test_plugin_lock_guard_push_scope import FOREIGN, TASK, commit, git, repos, scoped  # noqa: E402,F401
+import tests.test_plugin_lock_guard as _base  # noqa: E402
+import tests.test_plugin_lock_guard_push_scope as _scope  # noqa: E402
+from tests.test_plugin_lock_guard import bash, denied, write_lock  # noqa: E402,F401
+from tests.test_plugin_lock_guard_push_scope import FOREIGN, TASK, commit, git, scoped  # noqa: E402,F401
+
+# Fixtures bound as module attributes (not imported by name), otherwise ruff reports every test parameter of the
+# same name as a redefinition of an unused import (F811).
+project = _base.project
+repos = _scope.repos
 
 UNRESOLVED = lock_guard.UNRESOLVED
 
