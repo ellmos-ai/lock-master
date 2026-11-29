@@ -74,11 +74,12 @@ def test_read_only_git_calls_are_data(project, cmd):
     assert not denied(bash(cmd, project))
 
 
-@pytest.mark.parametrize("cmd", [
-    "git log -1 --output=x.sh", "git rev-parse --output=x HEAD", "git worktree list --output=x",
-])
-def test_output_option_makes_a_data_command_a_writing_one(project, cmd):
-    assert lock_guard.push_dirs(cmd + " && echo git push", project) == [UNRESOLVED], cmd
+@pytest.mark.parametrize("sub", ["log -1", "rev-parse", "worktree list", "diff"])
+def test_output_option_makes_a_data_command_a_writing_one(project, sub):
+    text = "git -C /x push origin main"  # without --output the text is just an argument of a read-only git call
+    assert lock_guard.push_dirs(f"git {sub} '{text}'", project) == [], sub
+    cmd = f"git {sub} '{text}' --output=x.sh && bash x.sh"
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
 
 
 @pytest.mark.parametrize("cmd", ["echo ${X:=--receive-pack=y}; git push \"$X\" ../d HEAD:x", "echo ${X=a}; git push origin main"])
