@@ -92,7 +92,8 @@ REDIRECTS = {"<", ">", ">>", ">|", "<>", "<&", ">&", "&>", "&>>", "<<", "<<-", "
 FILE_WRITES = {">", ">>", ">|", "<>", "&>", "&>>"}  # and `>&` followed by a file name
 SEPARATORS = {";", "\n", "&&", "|", "|&"}  # ||, &, ;;, ( and ) leave a found push unresolved
 DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tee"}  # run nothing they read
-GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash", "status", "switch", "tag"}  # not
+GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash", "status", "switch", "tag",
+            "worktree", "rev-parse", "rev-list", "merge-base"}  # not
 # grep: `git grep -O<pager>` runs its value through the shell
 GH_DATA = {"api", "issue", "pr"}
 LIVE = ("$(", "`", "${")  # expansions that run commands inside an unquoted heredoc body
@@ -100,6 +101,7 @@ MENTION_NOISE = re.compile(r"\\\n|\$?['\"]|[\\`]")  # what bash removes inside a
 EDIT_OPS = {"edit", "write", "modify", "all", "*"}
 PUSH_OPS = {"push", "git-push", "publish", "all", "*"}
 UNRESOLVED = Path("<unresolved>")
+ASSIGNING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:?=")  # the inside of ${X=v} / ${X:=v}
 SAFE_TOKEN = re.compile(r"^[A-Za-z0-9_./:\\@+,=-]+$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 SCP_URL = re.compile(r"^[\w.-]+@([^:/]+):(.+)$")  # git@github.com:owner/repo.git
@@ -443,6 +445,7 @@ class _Lexer:
             end = s.find("}", i)
             if end < 0 or any(ch in s[i + 2:end] for ch in "$`'\"\\{("):
                 raise _Unsupported("nested parameter expansion")
+            self.odd = self.odd or bool(ASSIGNING.match(s[i + 2:end]))  # ${X:=v} sets X behind the push check's back
             out.append(s[i:end + 1])
             self.i = end + 1
         else:
@@ -493,7 +496,7 @@ def _kind(cmd: _Cmd) -> tuple[int, str | None, int | None, list[str] | None, str
     assigns = name == "printf" and any(w.startswith("-v") for w in words[h + 1:])  # printf -v stores it in a variable
     if bare and not assigns and (name in DATA_COMMANDS
                  or (name == "git" and chain is not None and sub is not None and cmd.literal[sub]
-                     and words[sub] in GIT_DATA)
+                     and words[sub] in GIT_DATA and not any(w.startswith("--output") for w in words[sub + 1:]))
                  or (name == "gh" and h + 1 < len(words) and cmd.literal[h + 1] and words[h + 1] in GH_DATA)):
         return h, name, sub, chain, "data"
     return h, name, sub, chain, name if name in ("cd", "git") else "other"
@@ -948,6 +951,10 @@ def pretooluse(payload: dict) -> dict | None:
                         "lock-master: could not read which file this edit touches (an apply_patch without "
                         "readable file headers, or an incomplete path field).")
         locks = lu.active_locks_for_path(path)
+        if op == "push":  # a push from a subfolder publishes the whole repository: the root's locks count too
+            top = lu.git_worktree_top_dir(path)
+            if top is not None and top.resolve() != path.resolve():
+                locks = locks + lu.active_locks_for_path(top)
         hits = blocking_locks(op, path, sess, locks)
         if hits:
             what = "push from" if op == "push" else "change"

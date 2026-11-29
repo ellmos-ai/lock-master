@@ -94,6 +94,12 @@ target-version = "py310"
 select = ["E", "F", "W"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures imported from sibling test modules are redefined as test parameters by design
+"tests/test_plugin_lock_guard_push_scope.py" = ["F811"]
+"tests/test_gr_review67_attacks.py" = ["F811"]
+"tests/test_rr67_rereview.py" = ["F811"]
+
 [tool.setuptools]
 py-modules = [
   "bulk_lock",

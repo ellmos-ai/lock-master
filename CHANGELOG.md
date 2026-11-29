@@ -7,6 +7,23 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: tighter push checks (T-20261129-917733573)
+
+- Only tightenings and read-only git calls. Three relaxations that were first part of this change (variables and
+  `$(...)` in a push refspec, text about a push in `python script.py --body/--verlauf` arguments, and a foreign lock
+  with `protected_paths` covering only a push that publishes a protected file) were taken out again: three
+  adversarial review rounds kept finding new ways past a lock for each of them. They are deferred in
+  T-20261129-540562732; all three behave as on main (the push line stays unresolved, a scoped lock blocks every push).
+- The git calls `worktree`, `rev-parse`, `rev-list` and `merge-base` are data, not a push (a branch named
+  `...-push-...`). `--output` turns a data git call such as `git log` into a writing one, which
+  can create a script a later line runs.
+- `${X=v}` and `${X:=v}` count as an unsafe assignment: they set a variable behind the check's back.
+- A push from a subfolder of a repository also reads the locks of the repository root (it publishes the whole
+  repository). Known and unchanged: a lock in a subfolder is not seen from a push at the root (xfail, T-20261129-687603671).
+- Not changed: the plugin hook (matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`, `targets()` reads `Bash` only) does
+  not see PowerShell tool calls, so a foreign-lock push through PowerShell is not checked by it. The standalone guard
+  `reference/lock_push_guard.py` (settings matcher `Bash|PowerShell`) does read them, for `LOCK.user*`/`LOCK.until*` only.
+
 ### lock_scan --check-dir: in-tree directory links (T-20261128-909000315)
 
 - A directory junction/symlink whose resolved target is a strict descendant of the scanned tree no longer ends the walk

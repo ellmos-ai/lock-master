@@ -451,7 +451,8 @@ def test_ast_zero_hardcoded_secrets_and_personal_paths():
     ]
 
     for py_file in ROOT.rglob("*.py"):
-        if any(part in py_file.parts for part in [".git", "__pycache__", ".pytest_cache", ".ruff_cache", "build", "dist", "tests"]):
+        if any(part in py_file.parts for part in [".git", "__pycache__", ".pytest_cache", ".pytest_temp", ".ruff_cache",
+                                                  "build", "dist", "tests"]):  # .pytest_temp: fixture repos, no source
             continue
         text = py_file.read_text(encoding="utf-8", errors="ignore")
         ast.parse(text, filename=str(py_file))
