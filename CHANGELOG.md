@@ -7,6 +7,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-11-29
+
 ### Tests: `git -C <worktree> push` (T-20261129-979069750)
 
 - No change to the guard. The reported denial of `git -C <worktree> push origin <sha>:refs/heads/<b> 2>&1 | tail -4`
