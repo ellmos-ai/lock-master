@@ -119,14 +119,22 @@ def test_the_sessions_own_lock_lets_it_through(project):
     "Set-Location sub; Set-Content a.txt x", "cd sub; Remove-Item a.txt", "Remove-Item a.txt; Set-Location sub",
     "Remove-Item Microsoft.PowerShell.Core\\FileSystem::C:\\a", "function f { rm $args }; f x", "Write-Output x > <# c #> y", "Remove-Item 'unterminated",
 ])
-def test_what_cannot_be_read_is_denied_even_without_a_lock(project, cmd):
+def test_what_cannot_be_read_is_denied_under_a_foreign_lock_on_the_working_directory(project, cmd):
+    """As in Bash, whose writes are not read at all: without a foreign lock nothing is denied (review of #71, B2)."""
+    write_lock(project, "LOCK.txt", **FOREIGN)
     assert denied(ps(cmd, project)), cmd
+    (project / "LOCK.txt").unlink()
+    out = lock_guard.pretooluse(ps(cmd, project))
+    assert out and "hookSpecificOutput" not in out and "could not be read" in out["systemMessage"], cmd
 
 
 @pytest.mark.skipif(os.name != "nt", reason="drive-relative and root-relative paths are Windows spellings")
 @pytest.mark.parametrize("cmd", ["Remove-Item C:a", "Remove-Item \\a", "Remove-Item /a"])
-def test_a_windows_path_that_depends_on_the_current_drive_is_denied(project, cmd):
+def test_a_windows_path_that_depends_on_the_current_drive_is_denied_under_a_foreign_lock(project, cmd):
+    write_lock(project, "LOCK.txt", **FOREIGN)
     assert denied(ps(cmd, project)), cmd
+    (project / "LOCK.txt").unlink()
+    assert not denied(ps(cmd, project)), cmd
 
 
 def test_names_in_text_and_other_providers_are_no_file_commands(project, locked):

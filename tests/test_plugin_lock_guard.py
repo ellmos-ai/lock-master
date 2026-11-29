@@ -41,8 +41,8 @@ def edit(path: Path) -> dict:
 
 
 def denied(payload: dict) -> bool:
-    out = lock_guard.pretooluse(payload)
-    return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    out = lock_guard.pretooluse(payload)  # an allow may carry only a systemMessage
+    return bool(out) and out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
 
 
 def test_no_lock_allows(project):

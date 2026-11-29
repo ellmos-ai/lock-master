@@ -10,20 +10,28 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Plugin guard: locks below the repository root (T-20261129-687603671)
 
 - A push now also reads the active locks BELOW the repository root (a `LOCK.*.txt` in `docs/`, `system/`, ...; for a
-  worktree also those of its main clone), found with the walk `lock_scan --check-dir` is built on (no second
-  implementation). A foreign lock there stops the push when the pushed commits change a path in its area: the
-  lock's folder, or its `protected_paths` relative to that folder. Own locks, expired ones and locks for another
-  operation do not count. Before, such a lock was seen only from a push inside its own folder (xfail test J).
+  worktree also those of its main clone). A foreign lock there stops the push when the pushed commits change a path in
+  its area: the lock's folder, or its `protected_paths` relative to that folder. Own locks, expired ones and locks for
+  another operation do not count. Before, such a lock was seen only from a push inside its own folder (xfail test J).
+- When the pushed paths are known, only the folders between the root and each pushed file are read (in the worktree
+  and in its main clone; `lu.active_locks()`, no second implementation), so the size of the repository does not matter
+  and a push without any lock stays as fast as on main. A folder on that way that exists but cannot be read denies.
 - The pushed paths are read, not guessed: the commits no remote-tracking branch has yet (`git log --name-only -m
   --no-renames <tips> --not --remotes`). Only the plain forms are modelled: one configured remote, left out or named;
   refspecs that name a commit; the options `-u -f -q -v --force-with-lease --no-verify --atomic ...`; without a
   refspec the HEAD branch when `push.default` is simple/current/upstream and no `remote.*.push/mirror` is set, else every
-  branch and tag. Everything else (`--all`, `--tags`, `--mirror`, `--delete`, `-o`, a URL, a second remote, a wildcard or
-  unknown refspec, a failing git call) is assumed to publish everything: a lock below the root then blocks.
-  The same when the line itself could move the repository before the push runs (`git commit`, `checkout`, `fetch`,
-  `config`, any other command in front of it).
-- The walk is fail-closed: more than the limit of folders, a timeout (8 s), an unreadable folder or a directory link
-  out of the tree denies the push, whether or not a lock was seen (`undetermined` is never free).
+  branch and tag. Everything else (`--all`, `--tags`, `--mirror`, `--delete`, a refspec without a source (`:branch`,
+  a deletion like `--delete`), `-o`, a URL, a second remote, a wildcard or unknown refspec, a failing git call) is
+  assumed to publish everything: a lock below the root then blocks. The same when the line itself could move the
+  repository before the push runs (`git commit`, `checkout`, `fetch`, `config`, any other command in front of it).
+- Only for such a push the whole tree is walked, with the walk `lock_scan --check-dir` is built on. It is fail-closed:
+  more than the limit of folders, a timeout (8 s), an unreadable folder or a directory link out of the tree denies the
+  push, whether or not a lock was seen (`undetermined` is never free). The denial names the way out: push one branch or
+  tag as a command of its own (`git push origin vX.Y.Z` instead of `--tags`). Known limit: in a tree too large to walk
+  in 8 s (bach), a branch deletion or `git commit && git push` in one line is denied without any lock.
+- Known limit (follow-up ticket): the pushed paths are the commits no remote-tracking branch has; a fast-forward to a
+  commit already on another remote branch (L5) and a force rewind to an older commit (L6) publish no new commit and
+  pass a lock below the root (xfail tests in `test_plugin_guard_review71.py`). No change against main.
 - Unchanged: locks at and above the root still block every push from the repository (a scoped lock too), see
   T-20261129-540562732 for the deferred diff-aware relaxation of those.
 
@@ -34,19 +42,32 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - A push is accounted for exactly as in Bash (same `_check`, with a PowerShell lexer: single, double and typographic
   quotes, the backtick escape, `$(...)`, `@(...)`, `{...}`, `#` and `<# #>` comments, here-strings, `>`/`>>`, `;`, `|`,
   `&&`, `||`). `& git push`, `$out = git push 2>&1`, `Set-Location x; git push` and `git -C x push` resolve; `& $git push`,
-  `iex`, a push inside a scriptblock, `||` and a dynamic command stay unresolved (denied), as in Bash.
+  `iex`, a push inside a scriptblock, `||` and a dynamic command stay unresolved (denied with or without a lock), as in
+  Bash. What PowerShell reads differently from Bash: typographic quotes inside a word (`g‘’it pu‘’sh`), escape sequences
+  in double quotes and in `@"..."@` here-strings (`` `u{70}ush `` is not literal), the stop-parsing token `--%` (the
+  program gets `%VAR%` expanded: a git call with it is unresolved), `–`/`—`/`―` in front of a parameter, and `$(...)`,
+  `(...)` and blocks that run in the same scope (a `cd` inside one leaves the push unresolved). `Push-Location` is a
+  `cd`; `Test-Path`, `Get-ChildItem`/`gci`/`ls`/`dir`, `Get-Item`, `Select-Object` and `Where-Object` read data, so text
+  about a push in their arguments is no push (a scriptblock stays code, see T-20261129-597571002).
 - The commands that write files are checked like an edit: Set-Content, Add-Content, Clear-Content, Out-File,
   Tee-Object, Remove-Item, Rename-Item, New-Item, Move-Item (both sides), Copy-Item (the destination; its source is only
   read), their aliases (`sc ac clc tee rm del erase ri rd rmdir ren rni ni mv move mi cp copy cpi`) and `>`/`>>` redirects.
   Named path parameters count, also abbreviated (`-Lit`, `-Dest`); an unknown parameter makes every positional count;
   `a, b` is an array; a wildcard names the folder in front of it; `env:` and registry paths are no files.
-- Fail-closed (denied with or without a lock): a path that is no literal (`$var`, `$(...)`, `(...)`, `{...}`, `~`, a
-  splat), a write command that gets no path (pipeline input), a relative path after a `cd`/`Set-Location` anywhere in
-  the command, `C:x` and `\x` on Windows, provider-qualified paths, `Invoke-Expression`/`iex`/`Invoke-Command`/`icm`,
-  `powershell -EncodedCommand`, Start-Process with arguments that are not plain, a .NET static call that writes
-  (`[IO.File]::WriteAllText`, `Delete`, `Move`, ...). `powershell -Command <text>` is read as a script of its own.
-- Not covered, as in Bash: robocopy/xcopy and other native tools, `Set-Alias`/functions that rename a write command,
-  `Export-*`, `Set-ItemProperty`, text that a script file contains. The hook guards against accidents, it is no sandbox.
+- What cannot be read without running it is denied when a foreign lock covers the working directory or its
+  repository root, else allowed with a systemMessage (Bash does not read file writes at all; stricter than main only
+  where a foreign lock is involved): a path that is no literal (`$var`, `$(...)`, `(...)`, `{...}`, `~`, a splat), a
+  write command that gets no path (pipeline input), a relative path after a `cd`/`Set-Location` anywhere in the command
+  (the folders literal `cd`s lead to count as written too), `C:x` and `\x` on Windows, provider-qualified paths,
+  `Invoke-Expression`/`iex`/`Invoke-Command`/`icm`, `powershell -EncodedCommand`, Start-Process with arguments that are
+  not plain, the stop-parsing token `--%`, a static call on `[IO.File]`/`[System.IO.Directory]` (`[regex]::Replace`
+  is none). `powershell -Command <text>` is read as a script of its own; `Tee-Object -Variable` writes no file.
+- Known limit: a variable path from a working directory without a foreign lock into a locked folder is not seen
+  (`$p = 'C:/locked/a'; Set-Content $p x`), as in Bash (xfail test).
+- Not covered, as in Bash: robocopy/xcopy, `cmd /c` and other native tools (`cmd /c g^it pu^sh` was never seen),
+  `Set-Alias`/functions that rename a write command, `Export-*`, `Invoke-WebRequest -OutFile`, `Expand-Archive`,
+  `New-Object IO.StreamWriter`, `Set-ItemProperty`, text that a script file contains (follow-up ticket). The hook guards
+  against accidents, it is no sandbox.
 - The words after `push` are carried along (and whether the line could move the repository before the push) for the
   next change, which reads them.
 

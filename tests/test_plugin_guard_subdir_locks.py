@@ -115,14 +115,18 @@ def test_two_remotes_cannot_tell_what_is_new(project, repos):
     assert denied(bash(push_of(clone, commit(clone, "docs/free.md")), project))
 
 
-def test_an_incomplete_walk_for_locks_denies(project, repos, monkeypatch):
+def test_an_incomplete_walk_for_locks_denies_only_a_push_whose_paths_are_unknown(project, repos, monkeypatch):
+    """The walk runs only when the pushed paths are unknown (review of #71, B1); then an incomplete one denies."""
     clone, _ = repos
     sha = commit(clone, "docs/free.md")
-    assert not denied(bash(push_of(clone, sha), project))
+    tags = f"git -C {clone.as_posix()} push --tags origin"
+    assert not denied(bash(tags, project))
     monkeypatch.setattr(lock_scan, "_descendant_locks",
                         lambda *a, **k: lock_scan.DescendantResult([], False, "walk-timeout"))
-    assert denied(bash(push_of(clone, sha), project))
-    assert denied(ps(push_of(clone, sha), project))
+    assert not denied(bash(push_of(clone, sha), project))  # known paths: no walk
+    assert not denied(ps(push_of(clone, sha), project))
+    assert denied(bash(tags, project))
+    assert denied(ps(tags, project))
 
 
 def test_a_lock_below_the_root_of_the_main_clone_stops_the_worktrees_push(project, repos):
