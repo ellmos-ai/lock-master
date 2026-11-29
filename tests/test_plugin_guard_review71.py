@@ -202,12 +202,14 @@ def test_a_folder_on_the_way_that_cannot_be_read_fails_closed(project, repos, mo
         lock_guard.pretooluse(bash(push_of(clone, sha), project))
 
 
-def test_an_unknown_push_in_a_tree_too_large_to_walk_is_denied_with_a_way_out(project, repos, monkeypatch):
+@pytest.mark.parametrize("form", ["push --mirror origin", "push origin --delete feat", "push origin :refs/heads/feat"])
+def test_an_unknown_push_in_a_tree_too_large_to_walk_is_denied_with_a_way_out(project, repos, monkeypatch, form):
     clone, _ = repos
     walk_never_completes(monkeypatch)
-    out = lock_guard.pretooluse(bash(f"git -C {clone.as_posix()} push --tags origin", project))
+    out = lock_guard.pretooluse(bash(f"git -C {clone.as_posix()} {form}", project))
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
     assert "walk-timeout" in reason and "git push origin vX.Y.Z" in reason and "push origin <branch>" in reason
+    assert "(--delete, :branch) cannot be checked here: ask the user" in reason  # F6: no single-ref form for these
     assert not denied(bash(f"git -C {clone.as_posix()} push origin {commit(clone, 'docs/t.md')}:refs/tags/v1", project))
 
 

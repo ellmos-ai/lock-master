@@ -1,12 +1,14 @@
 """T-20261129-687603671: a foreign lock below the repository root is seen by a push from the root (and from a subfolder,
 and from a worktree of the repository). The pushed paths decide; what cannot be read is assumed to be under the lock."""
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin"))
 
+import lock_guard  # noqa: E402
 import lock_scan  # noqa: E402
 from tests.test_plugin_lock_guard import bash, denied, project, write_lock  # noqa: E402,F401
 from tests.test_plugin_lock_guard_push_scope import FOREIGN, TASK, commit, git, repos, scoped  # noqa: E402,F401
@@ -69,8 +71,7 @@ def test_an_operation_scoped_lock_below_the_root_that_is_no_push_lock_passes(pro
 
 
 @pytest.mark.parametrize("form", [
-    "git -C {c} push --all origin", "git -C {c} push --tags origin", "git -C {c} push --mirror origin",
-    "git -C {c} push origin --delete b", "git -C {c} push --repo=origin", "git -C {c} push -o x origin {s}:refs/heads/b",
+    "git -C {c} push --mirror origin", "git -C {c} push origin --delete b", "git -C {c} push --repo=origin", "git -C {c} push -o x origin {s}:refs/heads/b",
     "git -C {c} push nosuch {s}:refs/heads/b", "git -C {c} push file:///nowhere {s}:refs/heads/b",
     "git -C {c} push origin 'refs/heads/*:refs/heads/*'", "git -C {c} push origin nosuchref:refs/heads/b",
     "git -C {c} commit -q --allow-empty -m x && git -C {c} push origin {s}:refs/heads/b",
@@ -115,18 +116,65 @@ def test_two_remotes_cannot_tell_what_is_new(project, repos):
     assert denied(bash(push_of(clone, commit(clone, "docs/free.md")), project))
 
 
+@pytest.mark.parametrize("form", ["push origin --tags", "push --all origin", "push origin main --tags",
+                                  "push --follow-tags origin {s}:refs/heads/b"])
+def test_every_tag_or_branch_is_read_like_named_refs(project, repos, form):
+    """--tags/--all/--branches name more tips of `git log` (re-review of #71, F1): a tag that publishes the locked area
+    is denied, one beside it passes (before, both were unknown and denied); --follow-tags adds no commit of its own."""
+    clone, _ = repos
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    free = commit(clone, "docs/free.md")
+    git(clone, "tag", "v9.9.7", free)
+    cmd = f"git -C {clone.as_posix()} " + form.format(s=free)
+    assert not denied(bash(cmd, project)), cmd
+    assert not denied(ps(cmd + " 2>&1 | Out-String", project)), cmd
+    git(clone, "tag", "v9.9.8", commit(clone, TASK, "tagged"))
+    if "follow-tags" not in form:  # the explicit refspec names the free commit only
+        assert denied(bash(cmd, project)), cmd
+        assert denied(ps(cmd + " 2>&1 | Out-String", project)), cmd
+
+
 def test_an_incomplete_walk_for_locks_denies_only_a_push_whose_paths_are_unknown(project, repos, monkeypatch):
     """The walk runs only when the pushed paths are unknown (review of #71, B1); then an incomplete one denies."""
     clone, _ = repos
     sha = commit(clone, "docs/free.md")
-    tags = f"git -C {clone.as_posix()} push --tags origin"
-    assert not denied(bash(tags, project))
+    git(clone, "tag", "v9.9.9", sha)
+    mirror = f"git -C {clone.as_posix()} push --mirror origin"
+    assert not denied(bash(mirror, project))
     monkeypatch.setattr(lock_scan, "_descendant_locks",
                         lambda *a, **k: lock_scan.DescendantResult([], False, "walk-timeout"))
     assert not denied(bash(push_of(clone, sha), project))  # known paths: no walk
     assert not denied(ps(push_of(clone, sha), project))
-    assert denied(bash(tags, project))
-    assert denied(ps(tags, project))
+    for known in ("push --tags origin", "push --all origin", f"push --follow-tags origin {sha}:refs/heads/b"):
+        assert not denied(bash(f"git -C {clone.as_posix()} {known}", project)), known  # F1: no walk either
+    assert denied(bash(mirror, project))
+    assert denied(ps(mirror, project))
+
+
+def test_the_walk_of_a_worktree_and_its_main_clone_shares_one_time_budget(project, repos, monkeypatch):
+    """Re-review of #71, F2: both roots together get SUBTREE_SCAN_SECONDS, and no walk runs past the push check's end,
+    so the hook (killed after 20 s) answers in time; what is cut short denies."""
+    clone, wt = repos
+    limits = []
+
+    def walk(root, now, limit=None, time_limit=None):
+        limits.append(time_limit)
+        time.sleep(0.3)
+        return lock_scan.DescendantResult([], True, None)
+
+    monkeypatch.setattr(lock_scan, "_descendant_locks", walk)
+    monkeypatch.setattr(lock_guard, "SUBTREE_SCAN_SECONDS", 0.5)
+    unknown = f"git -C {wt.as_posix()} push --mirror origin"
+    assert not denied(bash(unknown, project))
+    assert len(limits) == 2 and limits[0] <= 0.5 and limits[1] <= 0.5 - 0.3 + 0.05, limits
+    monkeypatch.setattr(lock_guard, "SUBTREE_SCAN_SECONDS", 0.2)  # the first walk uses it up: the main clone is not read
+    limits.clear()
+    out = lock_guard.pretooluse(bash(unknown, project))
+    assert len(limits) == 1 and "walk-timeout" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    monkeypatch.setattr(lock_guard, "PUSH_CHECK_SECONDS", 0.0)  # past the end: no git call, no walk, denied
+    limits.clear()
+    assert denied(bash(push_of(wt, commit(wt, "docs/late.md"), "side"), project)) and limits == []
+    assert lock_guard.pushed_paths(clone, ["origin", "main"], until=time.monotonic() - 1) is None
 
 
 def test_a_lock_below_the_root_of_the_main_clone_stops_the_worktrees_push(project, repos):

@@ -663,6 +663,7 @@ PS_DATA = {"write-output": "echo", "write-host": "echo", "echo": "echo", "get-co
            "type": "cat", "select-string": "grep", "sls": "grep", "test-path": "cat", "get-childitem": "cat",
            "gci": "cat", "ls": "cat", "dir": "cat", "get-item": "cat", "gi": "cat", "select-object": "cat",
            "select": "cat", "where-object": "grep", "where": "grep", "?": "grep",
+           "out-string": "cat", "out-null": "cat", "out-host": "cat",  # `git push ... 2>&1 | Out-String` keeps the paths
            }  # read what they get, run nothing: bash's data commands (a scriptblock argument is checked as a script)
 PS_COPY = {"copy-item", "cpi", "cp", "copy"}  # their -Path is only read, the destination is written
 PS_WRITES = {name: (0,) for name in (  # command or alias -> positions of its path arguments
@@ -1355,33 +1356,43 @@ def deny(reason: str) -> dict:
 
 
 GIT_TIMEOUT = 10  # seconds for one git call that reads the repository
-SUBTREE_SCAN_SECONDS = 8.0  # the walk for locks below the repository root; the hook itself times out after 20
+SUBTREE_SCAN_SECONDS = 8.0  # the walk for locks below the repository root, all roots together
+PUSH_CHECK_SECONDS = 14.0  # from the start of pretooluse: no git call or walk of the push check runs past it (the hook
+# itself is killed after 20 s, hooks.json); what is cut short is undetermined, so the push is denied
 PUSH_FLAGS = re.compile(r"-[ufqv]+|--(?:set-upstream|force|force-with-lease(?:=.*)?|quiet|verbose|no-verify|progress|"
-                        r"atomic|thin|no-thin)")  # the push options that change neither what nor where is pushed
+                        r"atomic|thin|no-thin|follow-tags|no-follow-tags)")  # change neither what nor where is pushed
+PUSH_REF_SETS = {"--tags": "--tags", "--all": "--branches", "--branches": "--branches"}  # push option -> `git log` tips
 
 
-def _git(top: Path, *args: str) -> tuple[int, str]:
+def _git(top: Path, *args: str, until: float | None = None) -> tuple[int, str]:
+    """(exit code, stdout) of a reading git call; -1 when it fails or would run past `until` (time.monotonic())."""
+    timeout = GIT_TIMEOUT if until is None else min(GIT_TIMEOUT, until - time.monotonic())
+    if timeout <= 0:
+        return -1, ""
     try:
-        done = subprocess.run(["git", "-C", str(top), *args], capture_output=True, timeout=GIT_TIMEOUT,
+        done = subprocess.run(["git", "-C", str(top), *args], capture_output=True, timeout=timeout,
                               creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return -1, ""
     return done.returncode, done.stdout.decode("utf-8", "surrogateescape")
 
 
-def pushed_paths(top: Path, rest: list[str] | None) -> set[str] | None:
+def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) -> set[str] | None:
     """The repository-relative paths (posix, as git spells them) the commits of one push would publish, or None when
     that cannot be said and the caller must assume everything. Only the plain forms are modelled: one configured remote
-    (named, or left out), refspecs that name a commit, no option beyond PUSH_FLAGS; without refspec the HEAD branch
-    when push.default says so, else every branch and tag. The commits are those no remote-tracking branch has yet; the
-    paths are what each of them changes (merges against each parent, renames as both sides). A refspec without a
-    source (`:branch`) deletes a branch, like `--delete`: what that undoes is not read, so None."""
+    (named, or left out), refspecs that name a commit, `--tags`/`--all`/`--branches` (every tag or branch: more tips),
+    no option beyond PUSH_FLAGS; without refspec the HEAD branch when push.default says so, else every branch and tag.
+    The commits are those no remote-tracking branch has yet; the paths are what each of them changes (merges against
+    each parent, renames as both sides). A refspec without a source (`:branch`) deletes a branch, like `--delete`: what
+    that undoes is not read, so None. `until`: see _git."""
     if rest is None:
         return None
     words = [w for w in rest if not PUSH_FLAGS.fullmatch(w)]
-    if any(w.startswith("-") for w in words):  # --all, --tags, --mirror, --delete, -o, --repo, ...
+    sets = sorted({PUSH_REF_SETS[w] for w in words if w in PUSH_REF_SETS})
+    words = [w for w in words if w not in PUSH_REF_SETS]
+    if any(w.startswith("-") for w in words):  # --mirror, --delete, -o, --repo, ...
         return None
-    code, remotes = _git(top, "remote")
+    code, remotes = _git(top, "remote", until=until)
     if code or len(remotes.split()) != 1 or (words and words[0] != remotes.split()[0]):
         return None  # a second remote may already hold commits this one does not; a URL is another repository
     tips = []
@@ -1389,22 +1400,24 @@ def pushed_paths(top: Path, rest: list[str] | None) -> set[str] | None:
         source = spec.lstrip("+").partition(":")[0]
         if not source:  # `:branch` deletes it: no commit, but the locked work on it may go
             return None
-        code, sha = _git(top, "rev-parse", "--verify", "-q", source + "^{commit}") if not any(
+        code, sha = _git(top, "rev-parse", "--verify", "-q", source + "^{commit}", until=until) if not any(
             ch in source for ch in "*?[^~") else (-1, "")
         if code:
             return None
         tips.append(sha.strip())
-    if not words[1:]:
-        code, config = _git(top, "config", "--get-regexp", r"^(push\..*|remote\..*\.(push|mirror))$")
+    if not words[1:]:  # with --tags/--all as well: what git adds of its own is assumed (more tips, never fewer)
+        code, config = _git(top, "config", "--get-regexp", r"^(push\..*|remote\..*\.(push|mirror))$", until=until)
         if code not in (0, 1):
             return None
         keys = {line.split(None, 1)[0].lower(): (line.split(None, 1) + [""])[1].strip().lower()
                 for line in config.splitlines() if line.strip()}
         tips = ["HEAD"] if all(k == "push.default" and v in ("simple", "current", "upstream", "tracking")
                                for k, v in keys.items()) else ["--branches", "--tags"]
+    tips += sets
     if not tips:
         return set()
-    code, names = _git(top, "log", "--format=", "--name-only", "-m", "--no-renames", "-z", *tips, "--not", "--remotes")
+    code, names = _git(top, "log", "--format=", "--name-only", "-m", "--no-renames", "-z", *tips, "--not", "--remotes",
+                       until=until)
     if code:
         return None
     return {n.strip("\n").replace("\\", "/") for n in names.split("\0") if n.strip("\n")}
@@ -1436,33 +1449,40 @@ def _locks_on_the_way(roots: list[Path], touched: set[str]) -> list[tuple[Path, 
     return found
 
 
-def below_root_denial(top: Path, rest: list[str] | None, sess: Session, prefixes: list[str], host: str) -> str | None:
+def below_root_denial(top: Path, rest: list[str] | None, sess: Session, prefixes: list[str], host: str,
+                      until: float | None = None) -> str | None:
     """Deny reason when a foreign lock BELOW the repository root (in a subfolder, also of the main clone of a worktree)
     covers what the push publishes (T-20261129-687603671). The locks at and above the root block every push as ever;
     here the pushed paths decide, because a lock in docs/ is no reason to stop a push that touches only src/. When they
     are known, only the folders on the way to them are read (_locks_on_the_way); only when they are not, the whole tree
-    is walked, and an incomplete walk (limit, timeout, an unreadable folder, a directory link out of the tree) denies:
-    undetermined is never free."""
+    is walked -- the worktree and its main clone within one SUBTREE_SCAN_SECONDS, and never past `until` -- and an
+    incomplete walk (limit, timeout, an unreadable folder, a directory link out of the tree) denies: undetermined is
+    never free."""
+    if until is None:
+        until = time.monotonic() + PUSH_CHECK_SECONDS
     roots = [top]
     main = lu.worktree_main_dir(top)
     if main is not None and main.is_dir():
         roots.append(main)
-    touched = pushed_paths(top, rest)
+    touched = pushed_paths(top, rest, until)
     if touched is not None:
         found = _locks_on_the_way(roots, touched)
     else:
         import lock_scan  # the walk `--check-dir` is built on; imported here, the other modes never need it
 
-        found = []
+        found, walk_until = [], min(until, time.monotonic() + SUBTREE_SCAN_SECONDS)  # one budget for all roots
         for root in roots:
-            walk = lock_scan._descendant_locks(root, datetime.now(), limit=lock_scan.CHECK_DIR_MAX_DESCENDANTS_CEILING,
-                                               time_limit=SUBTREE_SCAN_SECONDS)
+            left = walk_until - time.monotonic()
+            walk = (lock_scan._descendant_locks(root, datetime.now(), limit=lock_scan.CHECK_DIR_MAX_DESCENDANTS_CEILING,
+                                                time_limit=left) if left > 0
+                    else lock_scan.DescendantResult([], False, "walk-timeout"))
             if not walk.complete:
                 return (f"lock-master: could not read which files this push publishes, and could not look through "
                         f"{root} for locks below the repository root ({walk.undetermined_reason}), so it is not "
                         f"allowed. Push one branch or tag as a command of its own, e.g. `git -C {top.as_posix()} push "
-                        "origin <branch>` or `git push origin vX.Y.Z` (not --tags/--all/--mirror, no git commit or "
-                        "other command in front of it in the same line); or ask the user.")
+                        "origin <branch>`, `git push origin vX.Y.Z` or `git push origin --tags` (not --mirror, no git "
+                        "commit or other command in front of it in the same line). A branch deletion (--delete, "
+                        ":branch) cannot be checked here: ask the user.")
             found += [(root, Path(src) / name) for name, _scope, _legacy, src in walk.hits]
     blocking = [(root, lock) for root, lock in found if decide(lock, "push", prefixes, host, sess) == "block"]
     for root, lock_path in blocking:
@@ -1477,6 +1497,7 @@ def below_root_denial(top: Path, rest: list[str] | None, sess: Session, prefixes
 
 def pretooluse(payload: dict) -> dict | None:
     sess, prefixes, host, notes = Session(payload), owner_prefixes(), my_host(), []
+    until = time.monotonic() + PUSH_CHECK_SECONDS  # the push check's git calls and walk end before the hook is killed
     for op, path, rest in calls(payload):
         if path == UNRESOLVED and op == "edit" and payload.get("tool_name") == "PowerShell":
             # As in Bash, where file writes are not read at all: only a foreign lock on the working directory (or
@@ -1523,7 +1544,7 @@ def pretooluse(payload: dict) -> dict | None:
                            + "); otherwise another session took the area.")
             return deny(reason)
         if top is not None:  # a push: locks below the root count when the push publishes what they cover
-            reason = below_root_denial(top, rest, sess, prefixes, host)
+            reason = below_root_denial(top, rest, sess, prefixes, host, until)
             if reason:
                 return deny(reason)
         if op != "edit":
