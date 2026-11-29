@@ -1,0 +1,290 @@
+"""Regressions from the second-instance review of PR #71 (head 865caf7): its 34 probes, named after what they guard,
+and one test per fix. Guideline of the fix round: stricter than main only where a foreign lock is involved; a push
+stays as fail-closed in PowerShell as in Bash (an unresolvable push is denied with or without a lock)."""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin"))
+
+import lock_guard  # noqa: E402
+import lock_scan  # noqa: E402
+from tests.test_plugin_lock_guard import bash, denied, project, write_lock  # noqa: E402,F401
+from tests.test_plugin_lock_guard_push_scope import FOREIGN, TASK, commit, git, repos, scoped  # noqa: E402,F401
+
+UNRESOLVED = lock_guard.UNRESOLVED
+FOLLOW_UP = "T-20261129-107563884 (L5/L6: tree diff per target ref; K2: write and push ways the guard does not see)"
+
+
+def ps(cmd: str, cwd: Path) -> dict:
+    return {"tool_name": "PowerShell", "cwd": str(cwd), "tool_input": {"command": cmd}}
+
+
+def push_of(repo: Path, sha: str, branch: str = "b") -> str:
+    return f"git -C {repo.as_posix()} push origin {sha}:refs/heads/{branch}"
+
+
+def walk_never_completes(monkeypatch):
+    monkeypatch.setattr(lock_scan, "_descendant_locks",
+                        lambda *a, **k: lock_scan.DescendantResult([], False, "walk-timeout"))
+
+
+# --- probes: a push PowerShell reads differently from the text (L1-L3) ------------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    "g‘’it pu‘’sh origin main",  # L1: typographic quotes are quotes, git gets `push`
+    'git "`u{70}ush" origin main',  # L2: `u{70} is p inside double quotes
+    "$env:RVY='sh'; git --% pu%RVY% origin main",  # L3: after --% the program gets %RVY% expanded: push
+])
+def test_a_push_spelled_the_way_powershell_reads_it_is_seen_under_a_foreign_lock(project, cmd):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    assert denied(ps(cmd, project)), cmd
+
+
+def test_a_git_call_behind_the_stop_parsing_token_is_an_unresolved_push(project, tmp_path_factory):
+    free = tmp_path_factory.mktemp("free")
+    calls = lock_guard.calls(ps(f"git -C {project.as_posix()} --% pu%X% origin main", free))
+    assert ("push", UNRESOLVED, None) in calls  # like `git $sub` in Bash: denied with or without a lock
+    assert lock_guard.calls(ps("Set-Content --% a b", free)) == [("edit", UNRESOLVED, None)]  # no git: an unread write
+
+
+# --- probes: a write parameter spelled with a dash PowerShell accepts (L4) --------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    "Remove-Item –Path {f} -Force", "Set-Content –Path {f} –Value x", "Remove-Item —LiteralPath {f}",
+    "Remove-Item ―Path {f}", 'pwsh –Command "Remove-Item {f}"',
+])
+def test_a_parameter_with_an_en_or_em_dash_names_the_path_it_writes(project, tmp_path_factory, cmd):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    free = tmp_path_factory.mktemp("free")  # the agent stands outside the locked tree
+    text = cmd.format(f=str(project / "src" / "a.py"))
+    assert denied(ps(text, free)), text
+
+
+@pytest.mark.xfail(strict=True, reason=f"K2, pre-existing on main: cmd.exe removes ^, the letters never appear; {FOLLOW_UP}")
+@pytest.mark.parametrize("payload", [lambda p: ps("cmd /c g^it pu^sh origin main", p),
+                                     lambda p: bash('cmd //c "g^it pu^sh origin main"', p)], ids=["ps", "bash"])
+def test_a_push_spelled_with_cmd_carets_is_seen_under_a_foreign_lock(project, payload):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    assert denied(payload(project))
+
+
+# --- probes: what a push publishes (L5, L6 deferred; K1 fixed) --------------------------------------------------------
+
+@pytest.mark.xfail(strict=True, reason=f"L5: `--not --remotes` drops a commit already on origin/feat; {FOLLOW_UP}")
+def test_a_fast_forward_of_main_to_a_published_feature_branch_is_seen(project, repos):
+    clone, _ = repos
+    commit(clone, TASK, "feature change under system/")
+    git(clone, "push", "-q", "origin", "feat")  # setup, not guarded: someone published the feature branch earlier
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(f"git -C {clone.as_posix()} push origin feat:refs/heads/main", project))
+
+
+@pytest.mark.xfail(strict=True, reason=f"L6: a rewind publishes no new commit but undoes the locked change; {FOLLOW_UP}")
+def test_a_force_rewind_of_main_that_reverts_the_locked_area_is_seen(project, repos):
+    clone, _ = repos
+    old = git(clone, "rev-parse", "main")
+    git(clone, "checkout", "-q", "main")
+    commit(clone, TASK, "locked work on main")
+    git(clone, "push", "-q", "origin", "main")
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(f"git -C {clone.as_posix()} push --force origin {old}:refs/heads/main", project))
+
+
+def test_deleting_a_branch_by_an_empty_source_counts_like_the_delete_option(project, repos):
+    clone, _ = repos
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(f"git -C {clone.as_posix()} push origin --delete main", project))
+    assert denied(bash(f"git -C {clone.as_posix()} push origin :refs/heads/main", project))
+    assert lock_guard.pushed_paths(clone, ["origin", ":refs/heads/main"]) is None
+    (clone / "system" / "LOCK.txt").unlink()
+    assert not denied(bash(f"git -C {clone.as_posix()} push origin :refs/heads/main", project))
+
+
+# --- probes: no lock anywhere, nothing is denied (B2 and the bugs a-d) ------------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    "Push-Location {p}", "pushd {p}", "Push-Location {p}; Get-ChildItem; Pop-Location",  # a: Push-Location is a cd
+    "Set-Content $p x", "$f = Join-Path $env:TEMP 'x.txt'; Set-Content $f 'y'", "New-Item -ItemType Directory -Force $d",
+    "Remove-Item $env:TEMP/rv -Recurse -Force", "Get-ChildItem *.tmp | Remove-Item", "cd {p}; Set-Content a.txt x",
+    "[regex]::Replace('a','a','b')",  # b: no file call
+    "'x' | Tee-Object -Variable v",  # c: tees into a variable
+    "[IO.Directory]::CreateDirectory($d)", "iex 'Get-Date'", "Start-Process notepad $f",
+    "git commit -m @\"\nfix $x\n\"@",  # d: an expanding here-string
+    "python -c 1 > $env:TEMP/o.txt", "Copy-Item a.txt $dest", "Get-Content a.txt | Out-File -FilePath $out",
+])
+def test_everyday_powershell_without_any_lock_is_not_denied(project, cmd):
+    assert not denied(ps(cmd.format(p=project.as_posix()), project)), cmd
+
+
+@pytest.mark.parametrize("cmd", ["Test-Path {p}/push-notes.md", "Get-ChildItem | Where-Object Name -like '*push*'",
+                                 "Get-Item push.txt | Select-Object Name", "ls push-tools", "dir *push*", "gci | ? Name -eq push"])
+def test_a_data_command_that_mentions_push_is_not_a_push(project, cmd):
+    """PS_DATA: the PowerShell side of T-20261129-597571002 (text about a push is no push)."""
+    assert not denied(ps(cmd.format(p=project.as_posix()), project)), cmd
+
+
+@pytest.mark.xfail(strict=True, reason="a scriptblock is code: its text stays unresolved, see T-20261129-597571002")
+def test_a_scriptblock_that_mentions_push_is_not_a_push(project):
+    assert not denied(ps("git log --oneline | Where-Object { $_ -match 'push' }", project))
+
+
+def test_bash_reference_leaves_writes_alone_and_denies_pushd(project):
+    """Reference for the PowerShell results above: bash does not read file writes, and denies `pushd` (as on main)."""
+    assert not denied(bash('rm -rf "$TMPDIR/rv"; echo x > "$f"', project))
+    assert denied(bash(f"pushd {project.as_posix()}", project))  # pre-existing on main
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink privilege")
+def test_a_directory_link_out_of_the_tree_does_not_block_a_push_without_a_lock(project, repos):
+    clone, _ = repos
+    outside = project / "outside"
+    outside.mkdir()
+    os.symlink(outside, clone / "ext", target_is_directory=True)
+    sha = commit(clone, "docs/free.md")
+    assert not denied(bash(f"git -C {clone.as_posix()} push origin {sha}:refs/heads/b", project))
+
+
+# --- B1: a push with known paths reads only the folders on the way to them --------------------------------------------
+
+def test_a_push_with_known_paths_does_not_walk_the_tree(project, repos, monkeypatch):
+    clone, wt = repos
+    walk_never_completes(monkeypatch)  # a tree too large to walk: must not matter
+    assert not denied(bash(push_of(clone, commit(clone, "docs/free.md")), project))
+    assert not denied(bash(push_of(clone, "HEAD"), project))
+    write_lock(clone / "system", "LOCK.txt", **FOREIGN)
+    assert denied(bash(push_of(clone, commit(clone, TASK, "locked")), project))  # found without the walk
+    assert not denied(bash(push_of(wt, commit(wt, "docs/wt.md"), "side"), project))
+    assert denied(bash(push_of(wt, commit(wt, "system/hub/new.py"), "side"), project))  # the main clone's lock
+
+
+def test_a_lock_deep_on_the_way_counts_and_one_beside_it_does_not(project, repos):
+    clone, _ = repos
+    (clone / "system" / "hub").mkdir(parents=True, exist_ok=True)
+    write_lock(clone / "system" / "hub", "LOCK.txt", **FOREIGN)
+    assert not denied(bash(push_of(clone, commit(clone, "system/other.py")), project))
+    assert denied(bash(push_of(clone, commit(clone, TASK, "deep")), project))
+
+
+def test_a_lock_inside_a_pushed_submodule_folder_counts(project, repos):
+    """A gitlink is a pushed path that is a folder on disk: its own lock covers it (the old walk found it too)."""
+    clone, _ = repos
+    target = git(clone, "rev-parse", "HEAD")
+    git(clone, "update-index", "--add", "--cacheinfo", f"160000,{target},vendor/sub")
+    git(clone, "commit", "-qm", "submodule pointer")
+    (clone / "vendor" / "sub").mkdir(parents=True)
+    write_lock(clone / "vendor" / "sub", "LOCK.txt", **FOREIGN)
+    assert denied(bash(push_of(clone, git(clone, "rev-parse", "HEAD")), project))
+
+
+def test_a_lock_in_a_folder_spelled_with_capitals_is_found(project, repos):
+    """The paths keep git's spelling: on a case-sensitive file system a case-folded `system/` would miss `System/`."""
+    clone, _ = repos
+    sha = commit(clone, "System/Hub/x.py")
+    write_lock(clone / "System", "LOCK.txt", **FOREIGN)
+    assert denied(bash(push_of(clone, sha), project))
+
+
+def test_a_folder_on_the_way_that_cannot_be_read_fails_closed(project, repos, monkeypatch):
+    clone, _ = repos
+    sha = commit(clone, "docs/x.md")
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path).name == "docs":
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(lock_guard.os, "scandir", scandir)
+    with pytest.raises(PermissionError):  # main() turns any error into a denial
+        lock_guard.pretooluse(bash(push_of(clone, sha), project))
+
+
+@pytest.mark.parametrize("form", ["push --mirror origin", "push origin --delete feat", "push origin :refs/heads/feat"])
+def test_an_unknown_push_in_a_tree_too_large_to_walk_is_denied_with_a_way_out(project, repos, monkeypatch, form):
+    clone, _ = repos
+    walk_never_completes(monkeypatch)
+    out = lock_guard.pretooluse(bash(f"git -C {clone.as_posix()} {form}", project))
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "walk-timeout" in reason and "git push origin vX.Y.Z" in reason and "push origin <branch>" in reason
+    assert "(--delete, :branch) cannot be checked here: ask the user" in reason  # F6: no single-ref form for these
+    assert not denied(bash(f"git -C {clone.as_posix()} push origin {commit(clone, 'docs/t.md')}:refs/tags/v1", project))
+
+
+# --- B2: a PowerShell write that cannot be read is checked against the working directory's locks ---------------------
+
+def test_an_unreadable_powershell_write_is_denied_by_a_lock_of_the_repository_root(project, repos):
+    clone, _ = repos
+    (clone / "docs").mkdir(exist_ok=True)
+    scoped(clone, paths=TASK)  # a scoped lock at the root that does not cover docs/
+    assert denied(ps("Set-Content $p x", clone / "docs"))
+    (clone / "LOCK.w6.txt").unlink()
+    assert not denied(ps("Set-Content $p x", clone / "docs"))
+
+
+@pytest.mark.xfail(strict=True, reason="known limit, as in Bash: a variable path from a free directory is not followed")
+def test_a_variable_path_from_a_free_directory_into_a_locked_one_is_seen(project, tmp_path_factory):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    free = tmp_path_factory.mktemp("free")
+    assert denied(ps(f"$p = '{project / 'src' / 'a.py'}'; Set-Content $p x", free))
+
+
+@pytest.mark.parametrize("cmd", ["cd {d}; Remove-Item a.py", "Set-Location -Path {d}; rm a.py",
+                                 "Set-Location {p}; cd src; Set-Content a.py x", "cd {d}; Remove-Item $x"])
+def test_a_relative_write_after_a_literal_cd_into_a_locked_folder_is_denied(project, tmp_path_factory, cmd):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    free = tmp_path_factory.mktemp("free")
+    text = cmd.format(d=(project / "src").as_posix(), p=project.as_posix())
+    assert denied(ps(text, free)), text
+    (project / "LOCK.txt").unlink()
+    assert not denied(ps(text, free)), text
+
+
+def test_dotnet_calls_count_as_writes_only_on_file_and_directory(project):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    for cmd in ("[IO.File]::Delete('a')", "[System.IO.File]::WriteAllText('a', 'x')", "[IO.Directory]::Move('a', 'b')"):
+        assert denied(ps(cmd, project)), cmd
+    for cmd in ("[regex]::Replace('a','a','b')", "[Activator]::CreateInstance([object])", "[Math]::Round(1.5)"):
+        assert not denied(ps(cmd, project)), cmd
+
+
+def test_tee_object_writes_its_file_but_not_its_variable(project):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    assert not denied(ps("'x' | Tee-Object -Variable v", project))
+    assert denied(ps(f"'x' | Tee-Object -Variable v -FilePath {project / 'src' / 'a.py'}", project))
+
+
+# --- PowerShell runs $(...), (...) and blocks in place: a cd inside one moves the push --------------------------------
+
+@pytest.mark.parametrize("cmd", ["Write-Output $(Set-Location {d}); git push origin main",
+                                 "if ($true) {{ Set-Location {d} }}; git push origin main",
+                                 "$null = (cd {d}); git push origin main"])
+def test_a_cd_inside_a_subexpression_or_block_leaves_the_push_unresolved(project, tmp_path_factory, cmd):
+    free = tmp_path_factory.mktemp("free")
+    text = cmd.format(d=project.as_posix())
+    assert ("push", UNRESOLVED, None) in lock_guard.calls(ps(text, free)), text
+
+
+def test_a_subexpression_without_a_cd_keeps_the_push_resolved(project):
+    calls = lock_guard.calls(ps('git push origin main; Write-Host "done $($LASTEXITCODE)"', project))
+    assert [(op, p) for op, p, _ in calls] == [("push", project.resolve())]
+
+
+# --- the lexer: escapes and expanding here-strings ---------------------------------------------------------------------
+
+def test_an_escape_sequence_in_double_quotes_makes_the_word_no_literal():
+    cmds = lock_guard._PsLexer('a "x`ny" "x`$y" "x``y" "`"q`""').script()
+    assert cmds[0].words[1:] == ["xny", "x$y", "x`y", '"q"']
+    assert cmds[0].literal[1:] == [False, True, True, True]
+
+
+def test_an_expanding_here_string_is_read_like_a_double_quoted_string(project):
+    cmds = lock_guard._PsLexer('git commit -m @"\nfix push $x `n\n"@').script()
+    assert cmds[0].words[:3] == ["git", "commit", "-m"] and cmds[0].literal[3] is False
+    assert not denied(ps('git commit -m @"\nfix push $x\n"@', project))  # text about a push in a commit message
+    assert lock_guard.calls(ps('Write-Output @"\n$(git push)\n"@', project))[0][:2] == ("push", UNRESOLVED)
+    with pytest.raises(lock_guard._Unsupported):  # a subexpression that runs past the end line
+        lock_guard._PsLexer('x @"\n$(a\n"@\n)').script()
+    assert lock_guard._PsLexer('x @"\n"@').script()[0].words == ["x", ""]  # an empty one

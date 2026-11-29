@@ -327,10 +327,16 @@ operations: git-push, deploy
 
 This repository is also a Claude Code plugin. It makes Claude respect the locks of other agents automatically:
 
-- **Hooks:** before every `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, and before `git push`, the plugin checks
+- **Hooks:** before every `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, and before `git push` (through `Bash` or
+  `PowerShell`; the PowerShell tool's `Set-Content`, `Remove-Item`, `Move-Item`, `>` and the like count as edits, and what
+  cannot be read without running it is denied when a foreign lock covers the working directory -- such a path from a
+  free directory into a locked one, a variable or pipeline input, is not seen, as in Bash), the plugin checks
   the target with `active_locks_for_path()` and denies the call when a foreign active lock covers it, or when another
-  agent has claimed the file on the team board. At session start it lists the locks that affect the working directory
-  and names the session.
+  agent has claimed the file on the team board. A push also sees a foreign lock below the repository root when the
+  pushed commits change a path in its area (named refspecs, `--tags`, `--all` and `--follow-tags` are read from
+  `git log`; for any other form the tree is walked, the worktree and its main clone within 8 s together, and what
+  cannot be determined in time is denied, a branch deletion in a tree too large to walk with the hint to ask the
+  user). At session start it lists the locks that affect the working directory and names the session.
 - **MCP server `lock-board`:** read the team board, post notes, claim and release files (see below).
 - **Commands:** `/ellmos-lock-master:lock`, `/ellmos-lock-master:unlock`, `/ellmos-lock-master:locks`,
   `/ellmos-lock-master:message`.
