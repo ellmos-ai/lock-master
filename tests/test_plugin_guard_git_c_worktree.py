@@ -31,9 +31,9 @@ PS_FORMS = ["git -C {r} push origin {s}:refs/heads/side",
 
 
 def lines(target: Path, sha: str, cwd: Path) -> list[tuple[str, dict]]:
-    """(command, payload) for every form, run from `cwd`: a folder outside the repository, as the workers do."""
-    return ([(f, bash(f.format(r=target.as_posix(), s=sha), cwd)) for f in BASH_FORMS]
-            + [(f, ps(f.format(r=target.as_posix(), s=sha), cwd)) for f in PS_FORMS])
+    """(tool: form, payload) for every form, run from `cwd`: a folder outside the repository, as the workers do."""
+    return ([(f"Bash: {f}", bash(f.format(r=target.as_posix(), s=sha), cwd)) for f in BASH_FORMS]
+            + [(f"PowerShell: {f}", ps(f.format(r=target.as_posix(), s=sha), cwd)) for f in PS_FORMS])
 
 
 def reason(payload: dict) -> str | None:
