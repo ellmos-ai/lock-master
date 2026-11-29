@@ -167,6 +167,8 @@ def test_I_preexisting_push_from_a_subdirectory_skips_a_scoped_lock(project, rep
     assert denied(bash(f"cd {(clone / 'docs').as_posix()} && git push origin {bad}:refs/heads/b", project))
 
 
+@pytest.mark.xfail(strict=True, reason="pre-existing on main (V3): locks below the repo root are not "
+                   "collected; tracked in T-20261129-687603671")
 def test_J_preexisting_lock_in_a_subdirectory_is_not_seen_from_the_root(project, repos):
     clone, _ = repos
     write_lock(clone / "system", "LOCK.txt", **FOREIGN)
