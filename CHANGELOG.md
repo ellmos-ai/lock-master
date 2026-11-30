@@ -27,6 +27,9 @@ Each item was measured with `pwsh -NoProfile` or Git Bash; tests: `tests/test_pl
   ForEach-Object block setting `$env:GIT_DIR`, `New-Item env:GIT_DIR ... | Out-Null` resolved to the agent's folder on
   main). `Write-Output $(Get-Date); git push` stays resolved (the negative control of T-107). New false alarm,
   accepted: another command in `$(...)` before a push (`Write-Output "$(git branch --show-current)"; git push`).
+  "Get- cmdlet" means a listed built-in reader by its bare name (`PS_GET`: Get-Date, Get-Content, Get-ChildItem,
+  Get-Location, ...); any other Get- name may be an alias, function or module command and stays unresolved (review
+  #77). Like every bare command name, a listed one shadowed by a profile or an auto-loaded module stays open.
 - Only the bare names count: `Out-File.exe` no longer counts as `Out-File`, and `cd.exe <dir>`, `Set-Location.exe`,
   `pushd.exe`, bash `CD` and `/usr/bin/cd` no longer move the push. They fail or run in a child, so from a locked folder
   the push ran there while the guard resolved it to the named folder (open on main).
