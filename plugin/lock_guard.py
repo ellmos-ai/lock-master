@@ -386,6 +386,7 @@ class _Lexer:
     _Unsupported; `odd` records operators that leave a found push unresolved. `hides`: the line passes text the
     lexer cannot read to a program (PowerShell's `--%`), so a git call in it may be a push."""
     NOISE = MENTION_NOISE
+    IN_PROCESS = False  # pipeline stages run in subshells: they cannot move the line
 
     def __init__(self, text: str):
         self.s, self.i, self.odd, self.comments = text, 0, False, 0  # comments: how many mention a push
@@ -772,9 +773,19 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
             f["odd"] = f["odd"] or nxt is None
             here = nxt or here
         elif not (len(pipe) == 1 and (name == "git" or (kind == "data" and name != "printf"))
-                  or len(pipe) > 1 and all(kd[4] != "cd" for kd in kinds)):
-            f["odd"] = True  # another command (export, npm, a function ...) could move the target; a cd in a pipe
-            # only changes its own subshell
+                  or len(pipe) > 1 and (all(map(_steady, pipe, kinds)) if f["in_process"]
+                                        else all(kd[4] != "cd" for kd in kinds))):
+            f["odd"] = True  # another command (export, npm, a function ...) could move the target; a cd in a bash
+            # pipe only changes its own subshell, every stage of a PowerShell pipe runs in the line's process
+
+
+def _steady(cmd: _Cmd, kind: tuple) -> bool:
+    """Can a PowerShell pipeline stage not move a later push (review #76: `New-Item env:GIT_DIR ... | Out-Null`)? git,
+    a data command, a pure filter, Out-File, ForEach-Object given blocks only (a block that runs more than data commands
+    makes the line odd itself, see _PsLexer.script)."""
+    h, name, _sub, _chain, what = kind
+    return (name == "git" or (what == "data" and name != "printf") or cmd.stores or _filters(cmd, kind)
+            or (name in ("foreach-object", "foreach", "%") and all(w == "{...}" for w in cmd.words[h + 1:])))
 
 
 def push_dirs(command: str, cwd: Path) -> list[Path]:
@@ -807,7 +818,7 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
     lexer = lexer_class(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": []}
+        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": [], "in_process": lexer.IN_PROCESS}
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
@@ -932,8 +943,6 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
                 words[0] = "cd"
             else:
                 cmd.stores = name == "out-file"
-                if name == "if" and not all(_inert(x) for sub in subs for x in sub):
-                    lexer.odd = True  # condition and blocks run in the line's scope: `$env:GIT_DIR = ...` moves it
                 words[0] = PS_DATA.get(name, words[0])
     return cmds
 
@@ -944,8 +953,10 @@ class _PsLexer(_Lexer):
     `#` and `<# #>` comments, here-strings, `>`/`>>` redirections, `;`, newlines, `|`, `&&`, `||`. A word with a
     variable, a subexpression, a splat, `~` or an escape sequence (`n, `u{70}) is not literal. Whatever it does not
     model raises _Unsupported (the stop-parsing token `--%` too). Unlike bash's `$(...)`, PowerShell runs `$(...)`,
-    `(...)` and blocks in the same scope: a `cd` inside one makes the line odd."""
+    `(...)` and blocks in the same process, and the stages of a pipeline as well: a `cd` inside one, or anything but
+    data commands (_inert), makes the line odd (review #76), so does a pipeline stage that is not _steady."""
     NOISE = PS_NOISE
+    IN_PROCESS = True
 
     def script(self, closer: str = "") -> list[_Cmd]:
         s, cmds, cmd = self.s, [], _Cmd()
@@ -967,7 +978,9 @@ class _PsLexer(_Lexer):
                     raise _Unsupported("unbalanced bracket")
                 self.i += 1
                 cmds = _ps_canon(cmds + [cmd], self)
-                self.odd = self.odd or any(x.words[:1] == ["cd"] for x in cmds)  # runs in place: moves the line
+                # runs in the line's process: a cd moves the line, anything but data commands may (`$env:GIT_DIR =
+                # ...`, `[Environment]::SetEnvironmentVariable(...)` in an `if`, a `$(...)` or a Where-Object block)
+                self.odd = self.odd or not _inert(cmds) or any(x.words[:1] == ["cd"] for x in cmds)
                 return cmds
             elif s.startswith("--%", self.i):
                 self.hides = True  # the rest goes to the program unread, %VAR% expanded: `git --% pu%X%`

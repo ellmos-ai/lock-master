@@ -91,6 +91,37 @@ def test_reading_other_variables_stays_data(project, cmd):
     assert lock_guard.push_dirs(cmd, project) == [], cmd
 
 
+# (4) PowerShell runs $(...), blocks and every pipeline stage in the line's process (measured: each sets GIT_DIR) ---
+GP = "git push origin main"
+SET_ENV = "[Environment]::SetEnvironmentVariable('GIT_DIR', '{p}/.git')"
+PROCESS_PS_RUNS = [
+    "Write-Output $(" + SET_ENV + "); " + GP,
+    "Write-Output 1 | Where-Object {{ " + SET_ENV + "; $true }} | Out-Null; " + GP,
+    "Write-Output 1 | ForEach-Object {{ " + SET_ENV + " }}; " + GP,
+    "Write-Output 1 | ForEach-Object {{ $env:GIT_DIR = Join-Path '{p}' '.git' }}; " + GP,
+    "Get-Content x.txt | Select-Object -Property {{ $env:GIT_DIR = Join-Path '{p}' '.git' }}; " + GP,
+    "Write-Output \"$($env:GIT_DIR = Join-Path '{p}' '.git')\"; " + GP,
+    "New-Item env:GIT_DIR -Value '{p}/.git' | Out-Null; " + GP,  # a pipeline stage, no block
+]
+PROCESS_PS_FREE = [
+    GP, "if ($LASTEXITCODE -eq 0) { Write-Output ok }; " + GP, GP + " 2>&1 | ForEach-Object { \"$_\" }",
+    GP + " 2>&1 | Where-Object { $_ -match 'error' } | Out-String", 'Write-Output "$($r.Count)"; ' + GP,
+    GP + " 2>&1 | Select-Object -Last 3", GP + " 2>&1 | Sort-Object | Out-Null",
+]
+
+
+@pytest.mark.parametrize("cmd", PROCESS_PS_RUNS)
+def test_code_run_in_the_line_process_may_move_the_push(project, tmp_path_factory, cmd):
+    free = tmp_path_factory.mktemp("free")
+    assert ps_push(cmd.format(p=project.as_posix()), free) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", PROCESS_PS_FREE)
+def test_data_in_the_line_process_keeps_the_push_resolved(tmp_path_factory, cmd):
+    free = tmp_path_factory.mktemp("free")
+    assert [Path(t).resolve() for t in ps_push(cmd, free)] == [free.resolve()], cmd
+
+
 def test_a_dotnet_write_with_blanks_in_the_brackets_is_unclear(project, tmp_path):
     p = project.as_posix()
     assert ("edit", UNRESOLVED, None) in lock_guard._ps_calls(f"[ IO.File ]::WriteAllText('{p}/x.txt', 'y')", tmp_path)
