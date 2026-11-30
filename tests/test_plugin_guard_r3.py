@@ -116,3 +116,33 @@ def test_text_near_the_new_names_stays_free_in_bash(project, cmd):
 @pytest.mark.parametrize("cmd", DEFINE_TEXT_PS)
 def test_text_near_the_new_names_stays_free_in_powershell(project, tmp_path_factory, cmd):
     assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+# (5) a pure filter that reads the written file runs nothing --------------------------------------------------------
+FILTER_TEXT_BASH = [
+    'grep -rn "git push" plugin/ > hits.txt; sort hits.txt',
+    'grep -rn "git push" plugin/ > hits.txt; sort -u hits.txt | head -5',
+]
+FILTER_TEXT_PS = ['Select-String -Path x.md -Pattern "git -C {p} push" > hits.txt; Sort-Object -InputObject hits.txt']
+FILTER_BASH_RUNS = [  # sort with an output or a program option, an assignment in front, uniq with an output file
+    'grep -rn "git push" plugin/ > hits.txt; sort hits.txt -o x.sh; sh x.sh',
+    'grep -rn "git push" plugin/ > hits.txt; sort --compress-program=sh hits.txt',
+    'grep -rn "git push" plugin/ > hits.txt; LD_PRELOAD=./x.so sort hits.txt',
+    'grep -rn "git push" plugin/ > hits.txt; sort "$(sh hits.txt)"',
+    'grep -rn "git push" plugin/ > hits.txt; uniq hits.txt x.sh',
+]
+
+
+@pytest.mark.parametrize("cmd", FILTER_TEXT_BASH)
+def test_a_pure_filter_after_a_writer_stays_free(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [], cmd
+
+
+@pytest.mark.parametrize("cmd", FILTER_TEXT_PS)
+def test_a_pure_filter_after_a_writer_stays_free_in_powershell(project, tmp_path_factory, cmd):
+    assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", FILTER_BASH_RUNS)
+def test_a_filter_that_may_run_after_a_writer_is_unresolved(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd

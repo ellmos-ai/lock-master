@@ -27,6 +27,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   the line makes no text in it data; it now names what is read and what stays open (a provider path built at run time,
   a function a script run in the line defines globally, a `PATH` that already holds `.`). A drive named in a word with
   a blank is prose: `gh pr comment --body "alias: ... git push ..."` was denied on main and passes.
+- False alarm fixed (on main too): a pure filter after a writer, `grep -rn "git push" ... > hits.txt; sort hits.txt`.
+  A pure filter as `_filters` reads it (`sort` without `-o`/`--compress-program`, `uniq` without file arguments,
+  `Sort-Object`, `Measure-Object`, named bare, no assignment in front) runs nothing and now counts as inert in the rest
+  of the line. Still denied: a git read command or `gh` after a writer (`... > log.txt; git status`,
+  `$msg = "..."; gh ... --body $msg`): git runs hooks and configured programs (`post-index-change`, `core.fsmonitor`,
+  a diff driver) that the line may have written, gh its pager, editor and git.
 
 ### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
 

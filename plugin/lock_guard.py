@@ -667,9 +667,11 @@ def _writer_quiet(cmd: _Cmd) -> bool:
 
 
 def _inert(cmds: list[_Cmd]) -> bool:
-    """Runs nothing but data commands, cd and PowerShell's Out-File, also inside `$(...)` and heredoc bodies -- so a
-    file written earlier in the same command line cannot run (`$r = agy ...; $r | Out-File agy.log` is free)."""
-    return all((kind[4] in ("empty", "cd") or (kind[4] == "data" and kind[1] in DATA_COMMANDS) or c.stores)
+    """Runs nothing but data commands, cd, a pure filter (`sort hits.txt`, see _filters) and PowerShell's Out-File, also
+    inside `$(...)` and heredoc bodies -- so a file written earlier in the same command line cannot run
+    (`$r = agy ...; $r | Out-File agy.log` is free)."""
+    return all((kind[4] in ("empty", "cd") or (kind[4] == "data" and kind[1] in DATA_COMMANDS) or c.stores
+                or (kind[4] == "other" and kind[0] == 0 and kind[1] in PURE_FILTERS and _filters(c, kind)))
                and not any(live and any(x in body for x in LIVE) for body, live in c.bodies)
                and all(_inert(s) for subs in c.subs for s in subs)
                for c in cmds for kind in [_kind(c)])
