@@ -222,7 +222,7 @@ WRITER_BASH_RUNS = [
     "printf '#!/bin/sh\\ngit push origin main\\n' > .git/hooks/pre-commit; "
     'git commit --allow-empty -m "push later" > out.txt',
     'echo "git push origin main" > x.sh; cat - push <<EOF > log.txt\n$(sh x.sh)\nEOF',
-    'agy -p "git push origin main" > x.sh; agy -p "push" $(sh x.sh) > o.txt',  # open on main too
+    'agy -p "git push origin main" > x.sh; agy -p "do not push" $(sh x.sh) > o.txt',  # prose: free on a12cc8c
     'echo "git push origin main" > x.sh; gh pr comment 75 --body "push $(sh x.sh)" > o.txt',
     'git log --grep=push $(sh x.sh) > o.txt',
 ]
@@ -240,7 +240,10 @@ def test_a_writer_that_runs_its_own_parts_is_unresolved(project, cmd):
 
 @pytest.mark.parametrize("cmd", WRITER_PS_RUNS)
 def test_a_writer_that_runs_its_own_parts_is_unresolved_in_powershell(project, tmp_path_factory, cmd):
-    assert ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+    # the push verdict itself: a denial may also come from the edit rule (in a linked work tree the main clone's root
+    # lock covers x.ps1 and log.txt, review #75)
+    payload = ps(cmd.format(p=project.as_posix()), tmp_path_factory.mktemp("free"))
+    assert [t for op, t, _ in lock_guard.calls(payload) if op == "push"] == [UNRESOLVED], cmd
 
 
 @pytest.mark.parametrize("cmd", WRITER_TEXT)

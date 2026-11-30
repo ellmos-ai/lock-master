@@ -7,6 +7,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: follow-ups of review #75 (T-20261130-482508340)
+
+- Tests: the PowerShell writer cases of `tests/test_plugin_guard_t200.py` (5) check the push verdict itself, not a
+  denial: in a linked work tree the main clone's root lock denied them through the edit rule as well. The agy case is
+  the real gap of a12cc8c, `agy -p "do not push" $(sh x.sh) > o.txt` (prose; `"push"` alone was denied there already).
+
 ### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
 
 - A line that defines a function or an alias no longer counts any text in it as data: `sort() { sh; }; echo "git push
