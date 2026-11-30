@@ -123,9 +123,12 @@ PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|P
 # A type name may have blanks inside its brackets (`[ scriptblock ]::Create`, `[ IO.File ]::Delete`): searched in the
 # statement's words joined by a blank
 PS_SCRIPTBLOCK = re.compile(r"scriptblock\s*\]", re.IGNORECASE)
-PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
+PATH_SET = re.compile(r"PATH\+?=")  # an assignment `PATH=.:$PATH`: a data command may then be any script; only in
+# assignment position (`echo PATH=x` sets nothing, review #76) -- as an argument, the builtins of SETS_VARS read it
 PATH_NAME = re.compile(r"(?<![\w$])PATH(?!\w)")  # PATH as a variable name: PATH=x, p=PATH (a nameref), PATH++
-SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "let", "read", "mapfile", "readarray", "getopts"}
+SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "let", "read", "mapfile", "readarray", "getopts",
+             "unset", "env"}  # `unset PATH`: bash then looks in the current folder (measured); `env PATH=...` sets it
+# for its child only (measured), kept as on main (review #76 probe E4)
 LOOK_THROUGH = {"builtin", "command", "if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
@@ -650,19 +653,24 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
 
 def _defines(cmd: _Cmd) -> bool:
     """Does the command define a function or an alias (DEFINERS), run text from where the accounting cannot follow it
-    (RERUNS) or set PATH? `builtin` and `command` are looked through (`builtin alias`, `command -p eval`); a word after
-    them and bash's keywords are looked through (`builtin alias`, `command -p eval`, `if alias ...; then`, `while read
-    PATH`); a command word that is no literal may be any of these (`$x 'sort() { sh; }'` with x=eval)."""
-    words, literal = cmd.words, cmd.literal
-    h, name = _kind(cmd)[:2]
-    while name in LOOK_THROUGH:
+    (RERUNS) or set PATH -- an assignment in front of a command or alone, or a builtin given it (_sets_path)?
+    `builtin`, `command` and bash's keywords are looked through (`command -p eval`, `if alias ...; then`, `while read
+    PATH`, `then PATH=.`); a command word that is no literal may be any of these (`$x 'sort() { sh; }'`, x=eval)."""
+    words, literal, h = cmd.words, cmd.literal, 0
+    while True:
+        while h < len(words) and ASSIGN.match(words[h]):
+            if PATH_SET.match(words[h]):
+                return True
+            h += 1
+        name = _name(words[h]) if h < len(words) else None
+        if name not in LOOK_THROUGH:
+            break
         h += 1
         while h < len(words) and literal[h] and words[h].startswith("-"):
             h += 1
-        name = _name(words[h]) if h < len(words) else None
     if h < len(words) and not literal[h]:
         return True
-    return name in DEFINERS | RERUNS or _sets_path(name, words[h + 1:]) or any(PATH_SET.match(w) for w in words)
+    return name in DEFINERS | RERUNS or _sets_path(name, words[h + 1:])
 
 
 def _sets_path(name: str | None, args: list[str]) -> bool:

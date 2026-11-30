@@ -152,6 +152,33 @@ def test_a_real_cd_still_moves_the_push(project, tmp_path_factory, shell, cmd):
     assert [Path(t).resolve() for t in got] == [free.resolve()], cmd
 
 
+# (7) PATH= sets PATH in assignment position only: `echo PATH=x` prints it (measured with Git Bash) -----------------
+ASSIGN_BASH_RUNS = [
+    "PATH=x " + GP, "PATH=.:$PATH; " + PUSH_BASH, "X=1 PATH=.:$PATH; " + PUSH_BASH,
+    "if true; then PATH=.:$PATH; fi; " + PUSH_BASH, "export PATH=.:$PATH; " + PUSH_BASH,
+    'echo "git push origin main" | PATH=. sort', "unset PATH; " + PUSH_BASH,  # unset: bash looks in the folder
+    "env PATH=.:$PATH sh -c 'echo'; " + PUSH_BASH,  # for env's child only (measured), kept unresolved as on main
+]
+ASSIGN_BASH_FREE = ["echo PATH=x; " + GP, "grep PATH= .env; " + GP, "echo PATH=x && " + GP]
+ASSIGN_BASH_DATA = ["echo PATH=.:$PATH; " + PUSH_BASH, "unset -f sort; " + PUSH_BASH,
+                    'gh pr comment 1 --body "PATH=x, no git push"']
+
+
+@pytest.mark.parametrize("cmd", ASSIGN_BASH_RUNS)
+def test_an_assignment_to_path_is_read(tmp_path, cmd):
+    assert lock_guard.push_dirs(cmd, tmp_path) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", ASSIGN_BASH_FREE)
+def test_path_as_an_argument_sets_nothing(tmp_path, cmd):
+    assert [Path(t).resolve() for t in lock_guard.push_dirs(cmd, tmp_path)] == [tmp_path.resolve()], cmd
+
+
+@pytest.mark.parametrize("cmd", ASSIGN_BASH_DATA)
+def test_path_as_an_argument_keeps_text_data(tmp_path, cmd):
+    assert lock_guard.push_dirs(cmd, tmp_path) == [], cmd
+
+
 def test_a_dotnet_write_with_blanks_in_the_brackets_is_unclear(project, tmp_path):
     p = project.as_posix()
     assert ("edit", UNRESOLVED, None) in lock_guard._ps_calls(f"[ IO.File ]::WriteAllText('{p}/x.txt', 'y')", tmp_path)
