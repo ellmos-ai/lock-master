@@ -31,6 +31,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - A data command whose output goes into a file or a variable need not be inert itself, only the rest of the line, as
   for a program given prose: `gh pr comment --body "... git push ..." > log.txt` and `git log --grep=push > x.txt`
   were denied, now pass; `... > x.sh; sh x.sh` stays denied.
+- The writer itself must run nothing either (`_writer_quiet`, review #75): its own `$(...)`, an expanding heredoc and,
+  for a git writer, its hooks no longer escape the check of the rest. `echo "push log: $(sh x.sh)" > log.txt`,
+  `cat - push <<EOF > log.txt` with a live `$(...)` body and `git commit ... > out.txt` after a hook written in the
+  line are unresolved; a git writer must use a reading subcommand (`GIT_READ`), so `git log --grep=push > x.txt` stays
+  free.
 - `RUNNERS`: `gtar` (GNU tar under Homebrew), `man` (`-P`/`--pager` runs in a shell), `sg`, `New-Object`
   (`Diagnostics.ProcessStartInfo git, "..."`), `New-ScheduledTaskAction`, `Register-ScheduledTask` (`-Xml`),
   `Set-ScheduledTask`, `Start-ScheduledTask`; `RUN_FLAGS`: `--sh-exec`, `--lua-exec` (`ncat`).
