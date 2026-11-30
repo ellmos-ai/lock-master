@@ -18,6 +18,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   are checked as scripts, and `$r.Count` reads as `$r` alone: `$r = agy ...; $r | Out-File agy.log`,
   `if ($LASTEXITCODE -ne 0) {...}` and `$r.Count` pass. `pwsh -c $r`, `iex $r`, `Set-Content x.ps1 $r; ./x.ps1`,
   `$r | Out-File x.ps1; ./x.ps1` and `$r.Invoke()` stay unresolved. Tests: `tests/test_plugin_guard_r3.py`.
+- More ways to give a command another meaning void the data accounting of a line that names a push (free on main):
+  `builtin`/`command` are looked through (`builtin alias`, `command -p eval`), bash `hash`, `trap`, `source`/`.`,
+  `enable` and an assignment to `PATH` (`PATH=.:$PATH` with a script named `sort`), PowerShell `Set-Item`,
+  `Import-Alias`, `New-Module`, `Import-Module`, `Import-PSSession`, `Get-Variable`, `$ExecutionContext`,
+  `[scriptblock]`, the drives provider-qualified (`Microsoft.PowerShell.Core\Alias::x`) and `variable:`, dot-sourcing
+  and `&` of a variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). The README claimed that any definition in
+  the line makes no text in it data; it now names what is read and what stays open (a provider path built at run time,
+  a function a script run in the line defines globally, a `PATH` that already holds `.`). A drive named in a word with
+  a blank is prose: `gh pr comment --body "alias: ... git push ..."` was denied on main and passes.
 
 ### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
 

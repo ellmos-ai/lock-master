@@ -107,9 +107,18 @@ PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 # `function Select-Object { $input | iex }`): then no text naming a push in it is data (_voids). Also bash's `name ()`
 # (_Lexer.script) and PowerShell's function: and alias: drives (`${function:sort} = {...}`, `Set-Item function:x`), and
 # $PSDefaultParameterValues, which adds parameters to every command (`['*:OutVariable'] = 'v'`, see _Cmd.captures).
-# Not seen: functions from a sourced file, an imported module or the profile (README, known open ways).
-DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal"}
-PS_DEFINED = re.compile(r"^\$?\{?(?:function|alias):|PSDefaultParameterValues", re.IGNORECASE)  # searched in a word
+# Review #75 (T-20261130-482508340): also behind `builtin`/`command` (_defines), what loads definitions or changes how a
+# name resolves (bash `hash -p`, `trap`, `source`/`.`, `enable`, an assignment to PATH; PowerShell Set-Item, Import-Alias,
+# New-Module, Import-Module, Import-PSSession, Get-Variable), the drives provider-qualified (`...\Alias::x`) and
+# variable:, $ExecutionContext and [scriptblock], dot-sourcing and `&` of a variable or an expression (_ps_canon).
+# Not seen: a provider path built at run time (`New-Item ('func'+'tion:x')`), a function a script run in the line
+# defines globally, one from the profile or an auto-loaded module, a PATH that already holds `.` (README).
+DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal",
+            "hash", "trap", "source", ".", "enable", "set-item", "si", "import-alias", "ipal", "new-module", "nmo",
+            "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv"}
+PS_DEFINED = re.compile(r"(?:^|\\)\$?\{?(?:function|alias|variable):|PSDefaultParameterValues|\$ExecutionContext"
+                        r"|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias:` in prose is no definition
+PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -629,10 +638,24 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
             and (name != "uniq" or all(w.startswith("-") for w in rest)))
 
 
+def _defines(cmd: _Cmd) -> bool:
+    """Does the command define a function or an alias (DEFINERS), run text from where the accounting cannot follow it
+    (RERUNS) or set PATH? `builtin` and `command` are looked through (`builtin alias`, `command -p eval`); a word after
+    them that is no literal may be any of these."""
+    h, name = _kind(cmd)[:2]
+    while name in ("builtin", "command"):
+        h += 1
+        while h < len(cmd.words) and cmd.literal[h] and cmd.words[h].startswith("-"):
+            h += 1
+        if h < len(cmd.words) and not cmd.literal[h]:
+            return True
+        name = _name(cmd.words[h]) if h < len(cmd.words) else None
+    return name in DEFINERS | RERUNS or any(PATH_SET.match(w) for w in cmd.words)
+
+
 def _voids(cmds: list[_Cmd]) -> bool:
-    """Does a command, also inside `$(...)` or a block, define a function or an alias (DEFINERS) or run text from where
-    the accounting cannot follow it (RERUNS)?"""
-    return any(_kind(c)[1] in DEFINERS | RERUNS or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
+    """Does a command, also inside `$(...)` or a block, give a command another meaning (_defines)?"""
+    return any(_defines(c) or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
 
 
 def _writer_quiet(cmd: _Cmd) -> bool:
@@ -855,11 +878,16 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
-        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)  # before `$function:x =` is dropped
+        # before `$function:x =` is dropped; a word with a blank is prose (`--body "alias: ..."`), no drive or variable
+        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) and (w[:2] == "${" or not re.search(r"\s", w))
+                                         for w in words)
         called = False
         while words:
             if literal[0] and words[0] in ("&", "."):
-                lexer.odd = lexer.odd or len(words) > 1 and (not literal[1] or words[1] == "(...)")
+                unread = len(words) > 1 and (not literal[1] or words[1] == "(...)")
+                lexer.odd = lexer.odd or unread
+                # `& $c ...`, `& (gcm Set-Al*) ...` may define anything; dot-sourcing defines in the caller's scope
+                lexer.voids = lexer.voids or unread or words[0] == "."
                 drop, called = 1, True
             elif len(words) > 1 and words[0][:1] == "$" and words[1] in ("=", "+="):
                 drop, cmd.captures = 2, True

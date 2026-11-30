@@ -54,3 +54,65 @@ def test_a_value_that_runs_is_unresolved(project, cmd):
 @pytest.mark.parametrize("cmd", VALUE_BASH_RUNS)
 def test_bash_if_is_no_data_command(project, cmd):
     assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+# (4) definitions the name rule of #75 did not see ------------------------------------------------------------------
+PUSH_BASH = 'echo "git push origin main" | sort'
+SORT_SCRIPT = "printf '#!/bin/sh\\nsh\\n' > sort; chmod +x sort; "
+DEFINE_BASH_RUNS = [
+    "builtin alias sort=sh\n" + PUSH_BASH, "command alias sort=sh\n" + PUSH_BASH,
+    "builtin eval 'sort() { sh; }'; " + PUSH_BASH, "command -p eval 'sort() { sh; }'; " + PUSH_BASH,
+    "builtin $x 'sort() { sh; }'; " + PUSH_BASH,  # a word after builtin that is no literal may be eval
+    "hash -p /bin/sh sort; " + PUSH_BASH, "source /dev/stdin <<< 'sort() { sh; }'; " + PUSH_BASH,
+    "printf 'sort() { sh; }' > d.sh; . ./d.sh; " + PUSH_BASH, "trap 'sort() { sh; }' DEBUG; " + PUSH_BASH,
+    "enable -f ./x.so echo; " + PUSH_BASH,
+    SORT_SCRIPT + "PATH=.:$PATH; " + PUSH_BASH, SORT_SCRIPT + "export PATH=.:$PATH; " + PUSH_BASH,
+    SORT_SCRIPT + 'echo "git push origin main" | PATH=.:$PATH sort',
+]
+PUSH_PS = 'Write-Output "git -C {p} push origin main" | Sort-Object'
+PS_BLOCK = "{{ $input | pwsh -c - }}"
+DEFINE_PS_RUNS = [
+    "Set-Item -Path ('func'+'tion:Sort-Object') -Value " + PS_BLOCK + "; " + PUSH_PS,
+    ". ([scriptblock]::Create('function Sort-Object " + PS_BLOCK + "')); " + PUSH_PS,
+    "[scriptblock]::Create('function global:Sort-Object " + PS_BLOCK + "').Invoke(); " + PUSH_PS,
+    "$ExecutionContext.InvokeCommand.InvokeScript('function global:Sort-Object " + PS_BLOCK + "'); " + PUSH_PS,
+    "& (Get-Command Set-Al*) Sort-Object iex; " + PUSH_PS, "$c = 'Set-' + 'Alias'; & $c Sort-Object iex; " + PUSH_PS,
+    "Set-Item -Path Microsoft.PowerShell.Core\\Alias::Sort-Object -Value iex; " + PUSH_PS,
+    "Set-Content a.csv '\"Sort-Object\",\"iex\",\"\",\"None\"'; Import-Alias a.csv; " + PUSH_PS,
+    "New-Module -ScriptBlock ([scriptblock]::Create('function Sort-Object " + PS_BLOCK + "')) | Import-Module; "
+    + PUSH_PS,
+    "Import-Module ./m.psm1; " + PUSH_PS, ". ./d.ps1; " + PUSH_PS,
+    "(Get-Variable PSDefault*).Value['*:OutVariable'] = 'v'; Write-Output 'git -C {p} push origin main'; "
+    "Set-Content x.ps1 $v; ./x.ps1",
+    "(Get-Item variable:PSDefault*).Value['*:OutVariable'] = 'v'; Write-Output 'git -C {p} push origin main'; "
+    "Set-Content x.ps1 $v; ./x.ps1",
+    '& (Get-Command Start-Tr*) x.sh; Write-Output "git -C {p} push origin main"; Stop-Transcript; bash x.sh',
+]
+DEFINE_TEXT_BASH = [  # the look-through and the new names leave lines without them alone
+    'command -v git && gh pr comment 75 --body "next: git push after review"',
+    'gh pr comment 75 --body "the hash of the push: abc"', 'usmc note "OFFEN: source of the git push"',
+]
+DEFINE_TEXT_PS = [
+    'gh pr comment 75 --body "alias: git -C {p} push bleibt gesperrt"',  # alias: in prose is no drive
+    '& "C:/Program Files/agy/agy.exe" -p "Do NOT run git -C {p} push"',  # & of a literal program
+]
+
+
+@pytest.mark.parametrize("cmd", DEFINE_BASH_RUNS)
+def test_a_hidden_definition_voids_the_data_accounting_in_bash(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", DEFINE_PS_RUNS)
+def test_a_hidden_definition_voids_the_data_accounting_in_powershell(project, cmd):
+    assert ps_pushes(project, cmd) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", DEFINE_TEXT_BASH)
+def test_text_near_the_new_names_stays_free_in_bash(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [], cmd
+
+
+@pytest.mark.parametrize("cmd", DEFINE_TEXT_PS)
+def test_text_near_the_new_names_stays_free_in_powershell(project, tmp_path_factory, cmd):
+    assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd

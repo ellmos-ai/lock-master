@@ -364,8 +364,16 @@ targets are literal; these it does not see, on purpose:
   `tar`/`gtar`, `man`, `ex`/`ed`, `sqlite3`, `wmic`, `Add-Type`, `New-Object`, the ScheduledTask cmdlets, the keywords
   `for`/`select`/`foreach`, builtins such as `alias`/`trap`; options such as `--sh-exec`):
   text naming a push in its arguments reads as data;
-- a function or alias the line does not define itself -- from a sourced file, an imported module or the shell profile
-  (a definition in the line itself makes no text in it data);
+- a function, an alias or a command lookup changed in a way the guard does not read. It reads names and fixed forms:
+  definitions by command name (`function`, `alias`, `Set-Alias`, `Set-Item` ..., also behind `builtin`/`command`),
+  bash `name ()`, `hash`, `trap`, `source`/`.`, `enable` and an assignment to `PATH`; PowerShell's `function:`,
+  `alias:` and `variable:` drives (also provider-qualified, `...\Alias::x`), `$PSDefaultParameterValues`,
+  `Get-Variable`, `$ExecutionContext`, `[scriptblock]`, `Import-Alias`, `New-Module`/`Import-Module`/`Import-PSSession`,
+  dot-sourcing and `&` of a variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). Not seen: a provider path
+  built at run time (`New-Item -Path ('func'+'tion:Sort-Object')`), a function that a PowerShell script run in the
+  line defines globally (`./x.ps1` with `function global:Sort-Object`), the shell profile, an auto-loaded module, a
+  `PATH` that already holds `.` or another folder the line writes to, and a drive named in a word with a blank
+  (`"alias: ..."` reads as prose);
 - text kept somewhere other than a file, a variable or a transcript (the registry, an environment variable set through
   .NET) and run by a program other than `iex`/`Invoke-Command`/`eval`;
 - writes that are no edits to the guard: `cmd /c` with `copy`, `move` or a redirect (`cmd /c "echo x > f"`; only
@@ -379,8 +387,10 @@ bare or by a path to an `.exe`, with no runner, `-c`/`-e`/`--command`-style opti
 must be a data command or a pure filter (`head`, `tail`, `wc`, `cut`, `sort` without `-o`/`--compress-program`, `uniq`
 without file arguments, `Out-String`, `Select-Object`, `Sort-Object`, `Measure-Object`) with no `$(...)` or block that
 runs code; when the output goes into a file or a variable (`> log.txt`, `| tee log.txt`, `| Tee-Object log.txt`,
-`$r = ...`, `-OutVariable`), nothing else in the line may run anything; and the line defines no function or alias
-(`sort() { sh; }`, `function Sort-Object {...}`, `Set-Alias`, `$PSDefaultParameterValues`) and has no
+`$r = ...`, `-OutVariable`), nothing else in the line may run anything (data commands, `cd`, PowerShell's `Out-File`,
+`if (...) {...}` with such blocks and a variable or its property, `$r.Count`, are fine); and the line defines no
+function or alias (`sort() { sh; }`, `function Sort-Object {...}`, `Set-Alias`, `$PSDefaultParameterValues`, see the
+open ways above for what is read) and has no
 `iex`/`Invoke-Command`/`eval`/`Start-Transcript`. Otherwise, as before, the line is not understood and a push in it is unresolved (`bash -c "git push"`, `eval "..."`,
 `nohup sh -c "..."`, `./run.sh "git push"`, `npm run push`, `agy -p "..." | sh`, `... | dd of=x.sh; sh x.sh`,
 `... | Out-File x.ps1; ./x.ps1`).
