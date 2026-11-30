@@ -102,11 +102,15 @@ PROCESS_PS_RUNS = [
     "Get-Content x.txt | Select-Object -Property {{ $env:GIT_DIR = Join-Path '{p}' '.git' }}; " + GP,
     "Write-Output \"$($env:GIT_DIR = Join-Path '{p}' '.git')\"; " + GP,
     "New-Item env:GIT_DIR -Value '{p}/.git' | Out-Null; " + GP,  # a pipeline stage, no block
+    "Write-Output $(Get-Date -Date $(Set-Location {p})); " + GP,  # a Get- cmdlet's own arguments still count
+    "Write-Output $(Get-Date.exe); " + GP, "Write-Output $(Get-Variable x); " + GP,  # a program; a definer
 ]
 PROCESS_PS_FREE = [
     GP, "if ($LASTEXITCODE -eq 0) { Write-Output ok }; " + GP, GP + " 2>&1 | ForEach-Object { \"$_\" }",
     GP + " 2>&1 | Where-Object { $_ -match 'error' } | Out-String", 'Write-Output "$($r.Count)"; ' + GP,
     GP + " 2>&1 | Select-Object -Last 3", GP + " 2>&1 | Sort-Object | Out-Null",
+    "Write-Output $(Get-Date); " + GP, 'Write-Output "at $(Get-Date -Format o)"; ' + GP,  # a Get- cmdlet only reads
+    "Get-Date | Out-Null; " + GP,  # (T-107's negative control)
 ]
 
 

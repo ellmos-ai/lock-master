@@ -21,11 +21,12 @@ Each item was measured with `pwsh -NoProfile` or Git Bash; tests: `tests/test_pl
   `read` behind a keyword (`if alias sort=sh; then`, `while read PATH`, `{ alias ...; }`, `! read PATH`) and a command
   word known only at run time (`x=eval; $x 'sort() { sh; }'`).
 - PowerShell runs `$(...)`, `(...)`, blocks and every pipeline stage in the line's process. The `if` rule of #76 is
-  generalised: a sub-script that runs more than data commands, or a pipeline stage other than git, a data command, a
-  pure filter, `Out-File` or `ForEach-Object {...}`, leaves a push in the line unresolved
-  (`Write-Output $([Environment]::SetEnvironmentVariable('GIT_DIR', ...))`, a Where-Object or ForEach-Object block
-  setting `$env:GIT_DIR`, `New-Item env:GIT_DIR ... | Out-Null` resolved to the agent's folder on main). New false
-  alarm, accepted: a cmdlet in `$(...)` before a push (`Write-Output $(Get-Date); git push`).
+  generalised: a sub-script that runs more than data commands and Get- cmdlets, or a pipeline stage other than git, a
+  data command, a pure filter, `Out-File`, a Get- cmdlet or `ForEach-Object {...}`, leaves a push in the line
+  unresolved (`Write-Output $([Environment]::SetEnvironmentVariable('GIT_DIR', ...))`, a Where-Object or
+  ForEach-Object block setting `$env:GIT_DIR`, `New-Item env:GIT_DIR ... | Out-Null` resolved to the agent's folder on
+  main). `Write-Output $(Get-Date); git push` stays resolved (the negative control of T-107). New false alarm,
+  accepted: another command in `$(...)` before a push (`Write-Output "$(git branch --show-current)"; git push`).
 - Only the bare names count: `Out-File.exe` no longer counts as `Out-File`, and `cd.exe <dir>`, `Set-Location.exe`,
   `pushd.exe`, bash `CD` and `/usr/bin/cd` no longer move the push. They fail or run in a child, so from a locked folder
   the push ran there while the guard resolved it to the named folder (open on main).

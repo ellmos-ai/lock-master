@@ -123,6 +123,7 @@ PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|P
 # A type name may have blanks inside its brackets (`[ scriptblock ]::Create`, `[ IO.File ]::Delete`): searched in the
 # statement's words joined by a blank
 PS_SCRIPTBLOCK = re.compile(r"scriptblock\s*\]", re.IGNORECASE)
+PS_GET = re.compile(r"get-[a-z]+", re.IGNORECASE)  # a Get- cmdlet by its bare name (_ps_reads)
 PATH_SET = re.compile(r"PATH\+?=")  # an assignment `PATH=.:$PATH`: a data command may then be any script; only in
 # assignment position (`echo PATH=x` sets nothing, review #76) -- as an argument, the builtins of SETS_VARS read it
 PATH_NAME = re.compile(r"(?<![\w$])PATH(?!\w)")  # PATH as a variable name: PATH=x, p=PATH (a nameref), PATH++
@@ -790,11 +791,19 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
 
 def _steady(cmd: _Cmd, kind: tuple) -> bool:
     """Can a PowerShell pipeline stage not move a later push (review #76: `New-Item env:GIT_DIR ... | Out-Null`)? git,
-    a data command, a pure filter, Out-File, ForEach-Object given blocks only (a block that runs more than data commands
-    makes the line odd itself, see _PsLexer.script)."""
+    a data command, a pure filter, Out-File, a Get- cmdlet, ForEach-Object given blocks only (a block that runs more than
+    data commands makes the line odd itself, see _PsLexer.script)."""
     h, name, _sub, _chain, what = kind
     return (name == "git" or (what == "data" and name != "printf") or cmd.stores or _filters(cmd, kind)
+            or _ps_reads(cmd)
             or (name in ("foreach-object", "foreach", "%") and all(w == "{...}" for w in cmd.words[h + 1:])))
+
+
+def _ps_reads(cmd: _Cmd) -> bool:
+    """A Get- cmdlet by its bare name with inert arguments (`$(Get-Date)`): it retrieves, it moves neither the location
+    nor the environment (pwsh 7 lists none that does); Get-Variable is a definer (DEFINERS)."""
+    return (bool(cmd.words) and cmd.literal[0] and bool(PS_GET.fullmatch(cmd.words[0]))
+            and cmd.words[0].lower() != "get-variable" and all(_inert(s) for subs in cmd.subs for s in subs))
 
 
 def push_dirs(command: str, cwd: Path) -> list[Path]:
@@ -990,9 +999,9 @@ class _PsLexer(_Lexer):
                     raise _Unsupported("unbalanced bracket")
                 self.i += 1
                 cmds = _ps_canon(cmds + [cmd], self)
-                # runs in the line's process: a cd moves the line, anything but data commands may (`$env:GIT_DIR =
-                # ...`, `[Environment]::SetEnvironmentVariable(...)` in an `if`, a `$(...)` or a Where-Object block)
-                self.odd = self.odd or not _inert(cmds) or any(x.words[:1] == ["cd"] for x in cmds)
+                # runs in the line's process: a cd moves the line, anything but data commands or a Get- cmdlet may
+                # (`$env:GIT_DIR = ...`, `[Environment]::SetEnvironmentVariable(...)` in an `if`, a `$(...)`, a block)
+                self.odd = self.odd or any(x.words[:1] == ["cd"] or not (_inert([x]) or _ps_reads(x)) for x in cmds)
                 return cmds
             elif s.startswith("--%", self.i):
                 self.hides = True  # the rest goes to the program unread, %VAR% expanded: `git --% pu%X%`
