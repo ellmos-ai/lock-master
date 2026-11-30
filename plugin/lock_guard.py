@@ -357,6 +357,8 @@ class _Cmd:
         self.words, self.literal, self.subs, self.redirects, self.bodies, self.sep = [], [], [], [], [], ""
         self.rlit = []  # per redirection: is its target literal (PowerShell lexer only)
         self.captures = False  # its pipeline's output goes into a variable: `$v = ...`, -OutVariable (PowerShell only)
+        self.stores = False  # Out-File: writes a file and runs nothing; only the file system takes it, no function: or
+        # alias: drive as Set-Content would (PowerShell only, see _inert)
 
 
 class _Lexer:
@@ -642,9 +644,9 @@ def _writer_quiet(cmd: _Cmd) -> bool:
 
 
 def _inert(cmds: list[_Cmd]) -> bool:
-    """Runs nothing but data commands and cd, also inside `$(...)` and heredoc bodies -- so a file written earlier in
-    the same command line cannot run."""
-    return all((kind[4] in ("empty", "cd") or (kind[4] == "data" and kind[1] in DATA_COMMANDS))
+    """Runs nothing but data commands, cd and PowerShell's Out-File, also inside `$(...)` and heredoc bodies -- so a
+    file written earlier in the same command line cannot run (`$r = agy ...; $r | Out-File agy.log` is free)."""
+    return all((kind[4] in ("empty", "cd") or (kind[4] == "data" and kind[1] in DATA_COMMANDS) or c.stores)
                and not any(live and any(x in body for x in LIVE) for body, live in c.bodies)
                and all(_inert(s) for subs in c.subs for s in subs)
                for c in cmds for kind in [_kind(c)])
@@ -790,6 +792,7 @@ PS_DATA = {"write-output": "echo", "write-host": "echo", "echo": "echo", "get-co
            "select": "cat", "where-object": "grep", "where": "grep", "?": "grep",
            "out-string": "cat", "out-null": "cat", "out-host": "cat",  # `git push ... 2>&1 | Out-String` keeps the paths
            "tee-object": "tee",  # as its alias `tee`: writes a file or a variable, then the rest must run nothing
+           "if": "echo",  # `if (...) {...} else {...}`: runs its condition and blocks only, both checked as scripts
            }  # read what they get, run nothing: bash's data commands (a scriptblock argument is checked as a script)
 PS_COPY = {"copy-item", "cpi", "cp", "copy"}  # their -Path is only read, the destination is written
 PS_PATH_PARAMS = ("path", "literalpath", "filepath", "destination", "pspath", "name")  # abbreviations count: -Lit, -d
@@ -816,7 +819,7 @@ PS_OPAQUE = {"invoke-expression", "iex", "invoke-command", "icm"}  # run text or
 RERUNS = {*PS_OPAQUE, "eval", "start-transcript"}
 # -OutVariable and its kin keep a command's output in a variable, like `$v = ...` (_Cmd.captures): it may run later
 PS_CAPTURE_PARAMS = ("outvariable", "pipelinevariable", "errorvariable", "warningvariable", "informationvariable")
-PS_VARIABLE = re.compile(r"\$(?:\{[^}]*\}|[\w:]+)")  # `$r` alone prints its value
+PS_VARIABLE = re.compile(r"\$(?:\{[^}]*\}|[\w:]+)(?:\.\w+)*")  # `$r` or `$r.Count` alone prints its value (no call)
 PS_COMPARE = re.compile(r"-[ci]?(?:not)?(?:eq|ne|gt|ge|lt|le|like|match|contains|in|is|replace|split)", re.IGNORECASE)
 PS_SCRIPT = re.compile(r"\.psm?1$|[/\\](?!.*\.(?:exe|com|bat|cmd)$)[^/\\]*$", re.IGNORECASE)  # a script: it may cd
 PS_SHELLS = {"powershell", "pwsh"}
@@ -876,6 +879,7 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
                 lexer.comments += _mentions(name)  # Push-Location says push: accounted for, it is a cd
                 words[0] = "cd"
             else:
+                cmd.stores = name == "out-file"
                 words[0] = PS_DATA.get(name, words[0])
     return cmds
 

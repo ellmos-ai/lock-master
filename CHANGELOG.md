@@ -12,6 +12,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Tests: the PowerShell writer cases of `tests/test_plugin_guard_t200.py` (5) check the push verdict itself, not a
   denial: in a linked work tree the main clone's root lock denied them through the edit rule as well. The agy case is
   the real gap of a12cc8c, `agy -p "do not push" $(sh x.sh) > o.txt` (prose; `"push"` alone was denied there already).
+- False alarms of #75 fixed (free on main before it): a value kept in `$r` that is only read, compared or counted.
+  PowerShell's `Out-File` counts as inert in the rest of the line (it writes the file system only, no `function:` or
+  `alias:` drive as `Set-Content` may), `if (...) {...} else {...}` reads as a data command whose condition and blocks
+  are checked as scripts, and `$r.Count` reads as `$r` alone: `$r = agy ...; $r | Out-File agy.log`,
+  `if ($LASTEXITCODE -ne 0) {...}` and `$r.Count` pass. `pwsh -c $r`, `iex $r`, `Set-Content x.ps1 $r; ./x.ps1`,
+  `$r | Out-File x.ps1; ./x.ps1` and `$r.Invoke()` stay unresolved. Tests: `tests/test_plugin_guard_r3.py`.
 
 ### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
 
