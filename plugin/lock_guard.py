@@ -633,6 +633,14 @@ def _voids(cmds: list[_Cmd]) -> bool:
     return any(_kind(c)[1] in DEFINERS | RERUNS or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
 
 
+def _writer_quiet(cmd: _Cmd) -> bool:
+    """A writer left out of the rest still runs its own `$(...)`, live heredoc bodies and, as git, its hooks."""
+    _h, name, sub, _chain, _what = _kind(cmd)
+    return (not any(live and any(x in b for x in LIVE) for b, live in cmd.bodies)
+            and all(not _runs(c, _kind(c)) and _writer_quiet(c) for subs in cmd.subs for s in subs for c in s)
+            and (name != "git" or (sub is not None and cmd.words[sub] in GIT_READ)))
+
+
 def _inert(cmds: list[_Cmd]) -> bool:
     """Runs nothing but data commands and cd, also inside `$(...)` and heredoc bodies -- so a file written earlier in
     the same command line cannot run."""
@@ -754,7 +762,7 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
-        if pushy and ((f["writers"] and not _inert(rest))
+        if pushy and ((f["writers"] and not (_inert(rest) and all(map(_writer_quiet, f["writers"]))))
                       or not (lexer.comments or _tree_mentions(cmds))
                       or ((lexer.voids or _voids(cmds)) and _tree_mentions(cmds))):
             found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood

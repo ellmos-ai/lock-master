@@ -214,3 +214,35 @@ def test_text_about_a_push_stays_free_in_bash(project, cmd):
 @pytest.mark.parametrize("cmd", TEXT_PS)
 def test_text_about_a_push_stays_free_in_powershell(project, tmp_path_factory, cmd):
     assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+# (5) review of #75: a writer left out of the rest still runs its own $(...), a live heredoc and, as git, its hooks -----
+WRITER_BASH_RUNS = [
+    'echo "git push origin main" > x.sh; echo "push log: $(sh x.sh)" > log.txt',
+    "printf '#!/bin/sh\\ngit push origin main\\n' > .git/hooks/pre-commit; "
+    'git commit --allow-empty -m "push later" > out.txt',
+    'echo "git push origin main" > x.sh; cat - push <<EOF > log.txt\n$(sh x.sh)\nEOF',
+    'agy -p "git push origin main" > x.sh; agy -p "push" $(sh x.sh) > o.txt',  # open on main too
+    'echo "git push origin main" > x.sh; gh pr comment 75 --body "push $(sh x.sh)" > o.txt',
+    'git log --grep=push $(sh x.sh) > o.txt',
+]
+WRITER_PS_RUNS = [
+    'Write-Output "git -C {p} push origin main" > x.ps1; Write-Output "push log: $(./x.ps1)" > log.txt',
+    '$v = Write-Output "git -C {p} push origin main"; Write-Output "push log: $(pwsh -c $v)" > log.txt',
+]
+WRITER_TEXT = ['echo "pushed at $(date)" > stamp.txt']  # the writer's own $(...) runs only a data command
+
+
+@pytest.mark.parametrize("cmd", WRITER_BASH_RUNS)
+def test_a_writer_that_runs_its_own_parts_is_unresolved(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", WRITER_PS_RUNS)
+def test_a_writer_that_runs_its_own_parts_is_unresolved_in_powershell(project, tmp_path_factory, cmd):
+    assert ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", WRITER_TEXT)
+def test_a_writer_with_a_data_substitution_stays_free(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [], cmd
