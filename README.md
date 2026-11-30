@@ -410,7 +410,8 @@ are checked against locks too (no lease, no board claim). A script, `.`/`&` with
 location, also inside `$(...)`: a push in such a line is denied, as an unresolved one. PowerShell runs `$(...)`, `(...)`,
 blocks and every pipeline stage in the line's process, so code there may move a push as well (`$env:GIT_DIR = ...`,
 `[Environment]::SetEnvironmentVariable(...)`, `New-Item env:GIT_DIR ... | Out-Null`): a push is resolved only when
-these run data commands and Get- cmdlets alone (a stage may also be git, a pure filter, `Out-File` or
+these run data commands and listed built-in Get- cmdlets alone (`Get-Date`, `Get-Content`, ...; an unlisted Get- name may
+be an alias, function or module command and is denied; a profile or module that shadows a listed one stays open) (a stage may also be git, a pure filter, `Out-File` or
 `ForEach-Object {...}`): `Write-Output $(Get-Date)` before a push passes, `Write-Output "$(git branch
 --show-current)"` is denied. Only the bare names count: `cd.exe`, `Set-Location.exe` and
 `Out-File.exe` are programs on `PATH`, not the cmdlets, and bash's `cd` is the word `cd` alone (`CD`, `/usr/bin/cd`

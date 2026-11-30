@@ -104,6 +104,8 @@ PROCESS_PS_RUNS = [
     "New-Item env:GIT_DIR -Value '{p}/.git' | Out-Null; " + GP,  # a pipeline stage, no block
     "Write-Output $(Get-Date -Date $(Set-Location {p})); " + GP,  # a Get- cmdlet's own arguments still count
     "Write-Output $(Get-Date.exe); " + GP, "Write-Output $(Get-Variable x); " + GP,  # a program; a definer
+    # review #77: an unlisted Get- name may be an alias, function or module command that moves the push
+    "Write-Output $(Get-Repo); " + GP, "Get-Workspace | Out-Null; " + GP, "Write-Output $(get-gitdir); " + GP,
 ]
 PROCESS_PS_FREE = [
     GP, "if ($LASTEXITCODE -eq 0) { Write-Output ok }; " + GP, GP + " 2>&1 | ForEach-Object { \"$_\" }",
@@ -111,6 +113,7 @@ PROCESS_PS_FREE = [
     GP + " 2>&1 | Select-Object -Last 3", GP + " 2>&1 | Sort-Object | Out-Null",
     "Write-Output $(Get-Date); " + GP, 'Write-Output "at $(Get-Date -Format o)"; ' + GP,  # a Get- cmdlet only reads
     "Get-Date | Out-Null; " + GP,  # (T-107's negative control)
+    "Write-Output $(Get-Location); " + GP, "Get-ChildItem | Out-Null; " + GP,  # listed built-in readers
 ]
 
 

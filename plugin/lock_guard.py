@@ -123,7 +123,12 @@ PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|P
 # A type name may have blanks inside its brackets (`[ scriptblock ]::Create`, `[ IO.File ]::Delete`): searched in the
 # statement's words joined by a blank
 PS_SCRIPTBLOCK = re.compile(r"scriptblock\s*\]", re.IGNORECASE)
-PS_GET = re.compile(r"get-[a-z]+", re.IGNORECASE)  # a Get- cmdlet by its bare name (_ps_reads)
+# Built-in Get- cmdlets that only retrieve (_ps_reads). A list, not the prefix: any other Get- name may be an alias,
+# function or module command that moves the push (review #77). A profile or module that shadows one of these is open.
+PS_GET = {"get-date", "get-content", "get-childitem", "get-item", "get-itemproperty", "get-location", "get-process",
+          "get-service", "get-command", "get-help", "get-member", "get-host", "get-random", "get-filehash",
+          "get-unique", "get-culture", "get-uiculture", "get-uptime", "get-psdrive", "get-psprovider", "get-module",
+          "get-history", "get-error", "get-verb", "get-acl", "get-timezone", "get-clipboard", "get-computerinfo"}
 PATH_SET = re.compile(r"PATH\+?=")  # an assignment `PATH=.:$PATH`: a data command may then be any script; only in
 # assignment position (`echo PATH=x` sets nothing, review #76) -- as an argument, the builtins of SETS_VARS read it
 PATH_NAME = re.compile(r"(?<![\w$])PATH(?!\w)")  # PATH as a variable name: PATH=x, p=PATH (a nameref), PATH++
@@ -800,10 +805,10 @@ def _steady(cmd: _Cmd, kind: tuple) -> bool:
 
 
 def _ps_reads(cmd: _Cmd) -> bool:
-    """A Get- cmdlet by its bare name with inert arguments (`$(Get-Date)`): it retrieves, it moves neither the location
-    nor the environment (pwsh 7 lists none that does); Get-Variable is a definer (DEFINERS)."""
-    return (bool(cmd.words) and cmd.literal[0] and bool(PS_GET.fullmatch(cmd.words[0]))
-            and cmd.words[0].lower() != "get-variable" and all(_inert(s) for subs in cmd.subs for s in subs))
+    """A listed built-in Get- cmdlet by its bare name with inert arguments (`$(Get-Date)`): it retrieves, it moves
+    neither the location nor the environment; Get-Variable is a definer (DEFINERS), unlisted Get- names stay odd."""
+    return (bool(cmd.words) and cmd.literal[0] and cmd.words[0].lower() in PS_GET
+            and all(_inert(s) for subs in cmd.subs for s in subs))
 
 
 def push_dirs(command: str, cwd: Path) -> list[Path]:
