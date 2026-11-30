@@ -15,7 +15,7 @@
 [![Attribution: NOTICE](https://img.shields.io/badge/Attribution-NOTICE-blue.svg)](NOTICE)
 [![Third-Party Audited](https://img.shields.io/badge/Third--Party-Audited%20%7C%20100%25%20Permissive-success.svg)](THIRD_PARTY_LICENSES.md)
 [![Marketing Log](https://img.shields.io/badge/Marketing%20Log-active-blue.svg)](MARKETING-LOG.txt)
-[![Version 1.10.0](https://img.shields.io/badge/version-1.10.0-informational.svg)](VERSION)
+[![Version 1.11.0](https://img.shields.io/badge/version-1.11.0-informational.svg)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Contributing: Welcome](https://img.shields.io/badge/Contributing-Welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![LLM Indexing](https://img.shields.io/badge/llms.txt-indexed-purple.svg)](llms.txt)
@@ -365,17 +365,26 @@ targets are literal; these it does not see, on purpose:
   `for`/`select`/`foreach`, builtins such as `alias`/`trap`; options such as `--sh-exec`):
   text naming a push in its arguments reads as data;
 - a function, an alias or a command lookup changed in a way the guard does not read. It reads names and fixed forms:
-  definitions by command name (`function`, `alias`, `Set-Alias`, `Set-Item` ..., also behind `builtin`/`command`),
-  bash `name ()`, `hash`, `trap`, `source`/`.`, `enable` and an assignment to `PATH`; PowerShell's `function:`,
-  `alias:` and `variable:` drives (also provider-qualified, `...\Alias::x`), `$PSDefaultParameterValues`,
-  `Get-Variable`, `$ExecutionContext`, `[scriptblock]`, `Import-Alias`, `New-Module`/`Import-Module`/`Import-PSSession`,
-  dot-sourcing and `&` of a variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). Not seen: a provider path
-  built at run time (`New-Item -Path ('func'+'tion:Sort-Object')`), a function that a PowerShell script run in the
-  line defines globally (`./x.ps1` with `function global:Sort-Object`), the shell profile, an auto-loaded module, a
-  `PATH` that already holds `.` or another folder the line writes to, and a drive named in a word with a blank
-  (`"alias: ..."` reads as prose);
+  definitions by command name (`function`, `alias`, `Set-Alias`, `Set-Item` ..., also behind `builtin`/`command` and
+  bash's keywords: `if alias ...; then`), a command word known only at run time (`$x '...'`), bash `name ()`, `hash`,
+  `trap`, `source`/`.`, `enable` and `PATH` set by an assignment (`PATH=.:$PATH`, not `echo PATH=x`) or a builtin
+  (`export`/`declare`/`local`/`let PATH=...`, a nameref `declare -n p=PATH`, `read`/`mapfile PATH`, `printf -v PATH`,
+  `unset PATH`); PowerShell's `function:`, `alias:` and `variable:` drives (also provider-qualified, `...\Alias::x`,
+  in an array, `-Path x.txt,function:x`, and after a parameter's colon, `-Path:function:x`), a new drive
+  (`New-PSDrive`/`ndr`/`mount`), `$PSDefaultParameterValues`, `Get-Variable`, `$ExecutionContext`, `[scriptblock]`
+  (also `[ scriptblock ]`), `Import-Alias`, `New-Module`/`Import-Module`/`Import-PSSession`, dot-sourcing and `&` of a
+  variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). A blank right after a drive's colon is prose
+  (`"alias: ..."`, PowerShell defines nothing there; it trims other blanks, so `'function:x '` counts). Not seen: a
+  provider path built at run time (`New-Item -Path ('func'+'tion:Sort-Object')`), a function that a PowerShell script
+  run in the line defines globally (`./x.ps1` with `function global:Sort-Object`), the shell profile, an auto-loaded
+  module, a `PATH` that already holds `.` or another folder the line writes to, an arithmetic assignment with blanks
+  (`(( PATH = 0 ))`);
 - text kept somewhere other than a file, a variable or a transcript (the registry, an environment variable set through
   .NET) and run by a program other than `iex`/`Invoke-Command`/`eval`;
+- a file that a later call runs without naming it: text about a push written to the PowerShell profile
+  (`$r | Out-File $PROFILE`, `... > $PROFILE`), a git hook (`... > .git/hooks/pre-push`), the git config or a shell
+  start-up file is data for the line that writes it. The guard reads one call at a time; the call that later loads
+  the file does not name the push;
 - writes that are no edits to the guard: `cmd /c` with `copy`, `move` or a redirect (`cmd /c "echo x > f"`; only
   `del`/`erase`/`rd` count), `git checkout <path>` and `git checkout HEAD~1 <path>` without `--`, `git reset --hard`,
   `git stash`, and a branch switch (`git checkout main`, `git switch`), which rewrites the work tree.
@@ -398,7 +407,15 @@ open ways above for what is read) and has no
 In PowerShell, relative paths follow each literal `cd` of the line's top level to an existing folder; after any other
 `cd` (a variable, `cd -`, one inside a block or `$(...)`) they are unclear, and the folders the literal `cd`s lead to
 are checked against locks too (no lease, no board claim). A script, `.`/`&` with a script path and `iex` may change the
-location, also inside `$(...)`: a push in such a line is denied, as an unresolved one.
+location, also inside `$(...)`: a push in such a line is denied, as an unresolved one. PowerShell runs `$(...)`, `(...)`,
+blocks and every pipeline stage in the line's process, so code there may move a push as well (`$env:GIT_DIR = ...`,
+`[Environment]::SetEnvironmentVariable(...)`, `New-Item env:GIT_DIR ... | Out-Null`): a push is resolved only when
+these run data commands and listed built-in Get- cmdlets alone (`Get-Date`, `Get-Content`, ...; an unlisted Get- name may
+be an alias, function or module command and is denied; a profile or module that shadows a listed one stays open) (a stage may also be git, a pure filter, `Out-File` or
+`ForEach-Object {...}`): `Write-Output $(Get-Date)` before a push passes, `Write-Output "$(git branch
+--show-current)"` is denied. Only the bare names count: `cd.exe`, `Set-Location.exe` and
+`Out-File.exe` are programs on `PATH`, not the cmdlets, and bash's `cd` is the word `cd` alone (`CD`, `/usr/bin/cd`
+move nothing).
 
 Install from the ellmos marketplace:
 

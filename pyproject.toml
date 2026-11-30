@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lock-master"
-version = "1.10.0"
+version = "1.11.0"
 description = "Portable, zero-dependency multi-agent file-lock system — Exclusive and Team Locks (LOCK*.txt)"
 readme = "README.md"
 authors = [
@@ -107,6 +107,7 @@ ignore = ["E501"]
 "tests/test_review74_probes.py" = ["F811"]
 "tests/test_plugin_guard_t200.py" = ["F811"]
 "tests/test_plugin_guard_r3.py" = ["F811"]
+"tests/test_plugin_guard_r4.py" = ["F811"]
 
 [tool.setuptools]
 py-modules = [

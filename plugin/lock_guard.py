@@ -113,12 +113,29 @@ PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 # variable:, $ExecutionContext and [scriptblock], dot-sourcing and `&` of a variable or an expression (_ps_canon).
 # Not seen: a provider path built at run time (`New-Item ('func'+'tion:x')`), a function a script run in the line
 # defines globally, one from the profile or an auto-loaded module, a PATH that already holds `.` (README).
+# Review #76 (T-20261130-186677620): a drive in an array (`-Path x.txt,function:x`), after a parameter's colon
+# (`-Path:function:x`) and a new drive on a provider (`New-PSDrive q Function ''`, then `New-Item q:x`).
 DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal",
             "hash", "trap", "source", ".", "enable", "set-item", "si", "import-alias", "ipal", "new-module", "nmo",
-            "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv"}
-PS_DEFINED = re.compile(r"(?:^|\\)\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
-                        r"|\$ExecutionContext|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias: ` is prose
-PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
+            "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv", "new-psdrive", "ndr", "mount"}
+PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
+                        r"|\$ExecutionContext", re.IGNORECASE)  # searched in a word; `alias: ` is prose
+# A type name may have blanks inside its brackets (`[ scriptblock ]::Create`, `[ IO.File ]::Delete`): searched in the
+# statement's words joined by a blank
+PS_SCRIPTBLOCK = re.compile(r"scriptblock\s*\]", re.IGNORECASE)
+# Built-in Get- cmdlets that only retrieve (_ps_reads). A list, not the prefix: any other Get- name may be an alias,
+# function or module command that moves the push (review #77). A profile or module that shadows one of these is open.
+PS_GET = {"get-date", "get-content", "get-childitem", "get-item", "get-itemproperty", "get-location", "get-process",
+          "get-service", "get-command", "get-help", "get-member", "get-host", "get-random", "get-filehash",
+          "get-unique", "get-culture", "get-uiculture", "get-uptime", "get-psdrive", "get-psprovider", "get-module",
+          "get-history", "get-error", "get-verb", "get-acl", "get-timezone", "get-clipboard", "get-computerinfo"}
+PATH_SET = re.compile(r"PATH\+?=")  # an assignment `PATH=.:$PATH`: a data command may then be any script; only in
+# assignment position (`echo PATH=x` sets nothing, review #76) -- as an argument, the builtins of SETS_VARS read it
+PATH_NAME = re.compile(r"(?<![\w$])PATH(?!\w)")  # PATH as a variable name: PATH=x, p=PATH (a nameref), PATH++
+SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "let", "read", "mapfile", "readarray", "getopts",
+             "unset", "env"}  # `unset PATH`: bash then looks in the current folder (measured); `env PATH=...` sets it
+# for its child only (measured), kept as on main (review #76 probe E4)
+LOOK_THROUGH = {"builtin", "command", "if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -378,6 +395,7 @@ class _Lexer:
     _Unsupported; `odd` records operators that leave a found push unresolved. `hides`: the line passes text the
     lexer cannot read to a program (PowerShell's `--%`), so a git call in it may be a push."""
     NOISE = MENTION_NOISE
+    IN_PROCESS = False  # pipeline stages run in subshells: they cannot move the line
 
     def __init__(self, text: str):
         self.s, self.i, self.odd, self.comments = text, 0, False, 0  # comments: how many mention a push
@@ -579,7 +597,8 @@ def _kind(cmd: _Cmd) -> tuple[int, str | None, int | None, list[str] | None, str
                      and words[sub] in GIT_DATA and not any(w.startswith("--output") for w in words[sub + 1:]))
                  or (name == "gh" and h + 1 < len(words) and cmd.literal[h + 1] and words[h + 1] in GH_DATA)):
         return h, name, sub, chain, "data"
-    return h, name, sub, chain, name if name in ("cd", "git") else "other"
+    # only the builtin moves: `cd.exe`, `CD`, `/usr/bin/cd` fail or run in a child (measured with Git Bash)
+    return h, name, sub, chain, "git" if name == "git" else "cd" if words[h] == "cd" else "other"
 
 
 def _tree_mentions(cmds: list[_Cmd]) -> bool:
@@ -640,17 +659,36 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
 
 def _defines(cmd: _Cmd) -> bool:
     """Does the command define a function or an alias (DEFINERS), run text from where the accounting cannot follow it
-    (RERUNS) or set PATH? `builtin` and `command` are looked through (`builtin alias`, `command -p eval`); a word after
-    them that is no literal may be any of these."""
-    h, name = _kind(cmd)[:2]
-    while name in ("builtin", "command"):
-        h += 1
-        while h < len(cmd.words) and cmd.literal[h] and cmd.words[h].startswith("-"):
+    (RERUNS) or set PATH -- an assignment in front of a command or alone, or a builtin given it (_sets_path)?
+    `builtin`, `command` and bash's keywords are looked through (`command -p eval`, `if alias ...; then`, `while read
+    PATH`, `then PATH=.`); a command word that is no literal may be any of these (`$x 'sort() { sh; }'`, x=eval)."""
+    words, literal, h = cmd.words, cmd.literal, 0
+    while True:
+        while h < len(words) and ASSIGN.match(words[h]):
+            if PATH_SET.match(words[h]):
+                return True
             h += 1
-        if h < len(cmd.words) and not cmd.literal[h]:
-            return True
-        name = _name(cmd.words[h]) if h < len(cmd.words) else None
-    return name in DEFINERS | RERUNS or any(PATH_SET.match(w) for w in cmd.words)
+        name = _name(words[h]) if h < len(words) else None
+        if name not in LOOK_THROUGH:
+            break
+        h += 1
+        while h < len(words) and literal[h] and words[h].startswith("-"):
+            h += 1
+    if h < len(words) and not literal[h]:
+        return True
+    return name in DEFINERS | RERUNS or _sets_path(name, words[h + 1:])
+
+
+def _sets_path(name: str | None, args: list[str]) -> bool:
+    """Can the builtin set PATH (review #76): an argument of a declaring or reading builtin (SETS_VARS) that names it
+    (`read PATH`, `declare -n p=PATH`, `let PATH++`) or a name known only at run time (`read "$v"`, `export "$v"=x`),
+    the variable of `printf -v`."""
+    if name == "printf":
+        args = [a[2:] for a in args if a.startswith("-v") and len(a) > 2] + [n for a, n in zip(args, args[1:])
+                                                                             if a == "-v"]
+    elif name not in SETS_VARS:
+        return False
+    return any(PATH_NAME.search(a) or "$" in a.split("=", 1)[0] for a in args)
 
 
 def _voids(cmds: list[_Cmd]) -> bool:
@@ -750,9 +788,27 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
             f["odd"] = f["odd"] or nxt is None
             here = nxt or here
         elif not (len(pipe) == 1 and (name == "git" or (kind == "data" and name != "printf"))
-                  or len(pipe) > 1 and all(kd[4] != "cd" for kd in kinds)):
-            f["odd"] = True  # another command (export, npm, a function ...) could move the target; a cd in a pipe
-            # only changes its own subshell
+                  or len(pipe) > 1 and (all(map(_steady, pipe, kinds)) if f["in_process"]
+                                        else all(kd[4] != "cd" for kd in kinds))):
+            f["odd"] = True  # another command (export, npm, a function ...) could move the target; a cd in a bash
+            # pipe only changes its own subshell, every stage of a PowerShell pipe runs in the line's process
+
+
+def _steady(cmd: _Cmd, kind: tuple) -> bool:
+    """Can a PowerShell pipeline stage not move a later push (review #76: `New-Item env:GIT_DIR ... | Out-Null`)? git,
+    a data command, a pure filter, Out-File, a Get- cmdlet, ForEach-Object given blocks only (a block that runs more than
+    data commands makes the line odd itself, see _PsLexer.script)."""
+    h, name, _sub, _chain, what = kind
+    return (name == "git" or (what == "data" and name != "printf") or cmd.stores or _filters(cmd, kind)
+            or _ps_reads(cmd)
+            or (name in ("foreach-object", "foreach", "%") and all(w == "{...}" for w in cmd.words[h + 1:])))
+
+
+def _ps_reads(cmd: _Cmd) -> bool:
+    """A listed built-in Get- cmdlet by its bare name with inert arguments (`$(Get-Date)`): it retrieves, it moves
+    neither the location nor the environment; Get-Variable is a definer (DEFINERS), unlisted Get- names stay odd."""
+    return (bool(cmd.words) and cmd.literal[0] and cmd.words[0].lower() in PS_GET
+            and all(_inert(s) for subs in cmd.subs for s in subs))
 
 
 def push_dirs(command: str, cwd: Path) -> list[Path]:
@@ -785,7 +841,7 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
     lexer = lexer_class(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": []}
+        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": [], "in_process": lexer.IN_PROCESS}
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
@@ -880,8 +936,10 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
-        # before `$function:x =` is dropped; a word with a blank is prose (`--body "alias: ..."`), no drive or variable
-        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)
+        # before `$function:x =` is dropped; only a blank right after the drive's colon is prose (`--body "alias:
+        # ..."`): PowerShell trims other blanks, `'function:x '` defines x (measured, review #76)
+        lexer.voids = (lexer.voids or any(PS_DEFINED.search(w) for w in words)
+                       or bool(PS_SCRIPTBLOCK.search(" ".join(words))))
         called = False
         while words:
             if literal[0] and words[0] in ("&", "."):
@@ -903,14 +961,14 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
         if not called and len(words) == 1 and not literal[0] and PS_VARIABLE.fullmatch(words[0]):
             words[0], literal[0] = "echo", True  # `$r | Select-Object -Last 5`: prints the value, runs nothing
         if words and literal[0] and not any(ch in words[0] for ch in "/\\"):
-            name = words[0].lower().removesuffix(".exe")
+            # the bare name (review #76): a cmdlet or an alias never ends in .exe; `cd.exe x` and `Set-Location.exe x`
+            # fail and leave the location (measured), `Out-File.exe` is any program on PATH
+            name = words[0].lower()
             if name in PS_CD:
                 lexer.comments += _mentions(name)  # Push-Location says push: accounted for, it is a cd
                 words[0] = "cd"
             else:
                 cmd.stores = name == "out-file"
-                if name == "if" and not all(_inert(x) for sub in subs for x in sub):
-                    lexer.odd = True  # condition and blocks run in the line's scope: `$env:GIT_DIR = ...` moves it
                 words[0] = PS_DATA.get(name, words[0])
     return cmds
 
@@ -921,8 +979,10 @@ class _PsLexer(_Lexer):
     `#` and `<# #>` comments, here-strings, `>`/`>>` redirections, `;`, newlines, `|`, `&&`, `||`. A word with a
     variable, a subexpression, a splat, `~` or an escape sequence (`n, `u{70}) is not literal. Whatever it does not
     model raises _Unsupported (the stop-parsing token `--%` too). Unlike bash's `$(...)`, PowerShell runs `$(...)`,
-    `(...)` and blocks in the same scope: a `cd` inside one makes the line odd."""
+    `(...)` and blocks in the same process, and the stages of a pipeline as well: a `cd` inside one, or anything but
+    data commands (_inert), makes the line odd (review #76), so does a pipeline stage that is not _steady."""
     NOISE = PS_NOISE
+    IN_PROCESS = True
 
     def script(self, closer: str = "") -> list[_Cmd]:
         s, cmds, cmd = self.s, [], _Cmd()
@@ -944,7 +1004,9 @@ class _PsLexer(_Lexer):
                     raise _Unsupported("unbalanced bracket")
                 self.i += 1
                 cmds = _ps_canon(cmds + [cmd], self)
-                self.odd = self.odd or any(x.words[:1] == ["cd"] for x in cmds)  # runs in place: moves the line
+                # runs in the line's process: a cd moves the line, anything but data commands or a Get- cmdlet may
+                # (`$env:GIT_DIR = ...`, `[Environment]::SetEnvironmentVariable(...)` in an `if`, a `$(...)`, a block)
+                self.odd = self.odd or any(x.words[:1] == ["cd"] or not (_inert([x]) or _ps_reads(x)) for x in cmds)
                 return cmds
             elif s.startswith("--%", self.i):
                 self.hides = True  # the rest goes to the program unread, %VAR% expanded: `git --% pu%X%`
@@ -1327,7 +1389,7 @@ def _ps_cmd_writes(cmd: _Cmd, base: Path | None) -> tuple[list, list]:
     """(files, areas) of one statement (see _ps_writes), relative paths against `base` (None: not known)."""
     words, literal = cmd.words, cmd.literal
     out = _ps_resolve([(t, lit) for (_, t), lit in zip(cmd.redirects, cmd.rlit) if t.lower() not in ("$null", "nul")], base)
-    if any(PS_DOTNET.search(w) for w in words):
+    if PS_DOTNET.search(" ".join(words)):  # `[ IO.File ]::` is three words
         out.append(UNRESOLVED)
     if not words or not literal[0]:
         return out, []
