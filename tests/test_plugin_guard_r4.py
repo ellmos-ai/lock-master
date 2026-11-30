@@ -65,6 +65,32 @@ def test_the_word_scriptblock_alone_stays_prose(project, tmp_path_factory, cmd):
     assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
 
 
+# (3) bash ways to set PATH or define behind a keyword or a variable command word (measured with Git Bash) -----------
+PUSH_BASH = 'echo "git push origin main" | sort'
+PATH_BASH_RUNS = [
+    'printf -v PATH "%s" ".:$PATH"; ' + PUSH_BASH, 'printf -vPATH "%s" ".:$PATH"; ' + PUSH_BASH,
+    'printf -v "$v" "%s" ".:$PATH"; ' + PUSH_BASH, 'read -r PATH <<< ".:$PATH"; ' + PUSH_BASH,
+    'read -r "$v" <<< ".:$PATH"; ' + PUSH_BASH, 'mapfile -t PATH <<< ".:$PATH"; ' + PUSH_BASH,
+    'readarray PATH <<< ".:$PATH"; ' + PUSH_BASH, 'builtin read -r PATH <<< ".:$PATH"; ' + PUSH_BASH,
+    "let PATH=0; " + PUSH_BASH, "declare -n p=PATH; p=.:$PATH; " + PUSH_BASH,  # a nameref
+    'while read PATH; do :; done <<< ".:$PATH"; ' + PUSH_BASH, 'if read PATH <<< ".:$PATH"; then :; fi; ' + PUSH_BASH,
+    "if alias sort=sh; then :; fi; " + PUSH_BASH, "{ alias sort=sh; }; " + PUSH_BASH, "! read PATH <<< .; " + PUSH_BASH,
+    "x=eval; $x 'sort() { sh; }'; " + PUSH_BASH,  # a command word known at run time may be eval
+]
+PATH_BASH_TEXT = ['read -r x <<< "y"; printf "%s\\n" "$PATH"; ' + PUSH_BASH,
+                  'if true; then echo ok; fi; ' + PUSH_BASH, "local x=$PATH; " + PUSH_BASH]
+
+
+@pytest.mark.parametrize("cmd", PATH_BASH_RUNS)
+def test_a_path_set_by_a_builtin_or_a_definer_behind_a_keyword_is_read(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", PATH_BASH_TEXT)
+def test_reading_other_variables_stays_data(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [], cmd
+
+
 def test_a_dotnet_write_with_blanks_in_the_brackets_is_unclear(project, tmp_path):
     p = project.as_posix()
     assert ("edit", UNRESOLVED, None) in lock_guard._ps_calls(f"[ IO.File ]::WriteAllText('{p}/x.txt', 'y')", tmp_path)

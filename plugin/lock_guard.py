@@ -124,6 +124,9 @@ PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|P
 # statement's words joined by a blank
 PS_SCRIPTBLOCK = re.compile(r"scriptblock\s*\]", re.IGNORECASE)
 PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
+PATH_NAME = re.compile(r"(?<![\w$])PATH(?!\w)")  # PATH as a variable name: PATH=x, p=PATH (a nameref), PATH++
+SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "let", "read", "mapfile", "readarray", "getopts"}
+LOOK_THROUGH = {"builtin", "command", "if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -646,16 +649,30 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
 def _defines(cmd: _Cmd) -> bool:
     """Does the command define a function or an alias (DEFINERS), run text from where the accounting cannot follow it
     (RERUNS) or set PATH? `builtin` and `command` are looked through (`builtin alias`, `command -p eval`); a word after
-    them that is no literal may be any of these."""
+    them and bash's keywords are looked through (`builtin alias`, `command -p eval`, `if alias ...; then`, `while read
+    PATH`); a command word that is no literal may be any of these (`$x 'sort() { sh; }'` with x=eval)."""
+    words, literal = cmd.words, cmd.literal
     h, name = _kind(cmd)[:2]
-    while name in ("builtin", "command"):
+    while name in LOOK_THROUGH:
         h += 1
-        while h < len(cmd.words) and cmd.literal[h] and cmd.words[h].startswith("-"):
+        while h < len(words) and literal[h] and words[h].startswith("-"):
             h += 1
-        if h < len(cmd.words) and not cmd.literal[h]:
-            return True
-        name = _name(cmd.words[h]) if h < len(cmd.words) else None
-    return name in DEFINERS | RERUNS or any(PATH_SET.match(w) for w in cmd.words)
+        name = _name(words[h]) if h < len(words) else None
+    if h < len(words) and not literal[h]:
+        return True
+    return name in DEFINERS | RERUNS or _sets_path(name, words[h + 1:]) or any(PATH_SET.match(w) for w in words)
+
+
+def _sets_path(name: str | None, args: list[str]) -> bool:
+    """Can the builtin set PATH (review #76): an argument of a declaring or reading builtin (SETS_VARS) that names it
+    (`read PATH`, `declare -n p=PATH`, `let PATH++`) or a name known only at run time (`read "$v"`, `export "$v"=x`),
+    the variable of `printf -v`."""
+    if name == "printf":
+        args = [a[2:] for a in args if a.startswith("-v") and len(a) > 2] + [n for a, n in zip(args, args[1:])
+                                                                             if a == "-v"]
+    elif name not in SETS_VARS:
+        return False
+    return any(PATH_NAME.search(a) or "$" in a.split("=", 1)[0] for a in args)
 
 
 def _voids(cmds: list[_Cmd]) -> bool:
