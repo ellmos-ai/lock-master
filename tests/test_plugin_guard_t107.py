@@ -1,6 +1,7 @@
 """T-20261129-107563884 after part (1): the PowerShell write ways with a literal target (K2), the push targets read from
 the configuration (F1, F2), the location of a PowerShell line (F3-F5); and T-20261129-597571002, text about a push given
 to a program is no push. Every test names the denial and its negative control."""
+import os
 import sys
 from pathlib import Path
 
@@ -33,6 +34,9 @@ K2_WRITES = [
     "git -C {d} restore --source HEAD~1 -- src/a.py", "git -C {d} clean -fd", "git -C {d} clean -fdx -- src",
     "cmd /c git -C {d} clean -fd",
 ]
+WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="cmd.exe, robocopy and xcopy take Windows paths: /x is a switch")
+K2_WRITES = [pytest.param(c, marks=WINDOWS_ONLY) if c.split()[0] in ("cmd", "cmd.exe", "robocopy", "xcopy") else c
+             for c in K2_WRITES]
 
 
 @pytest.mark.parametrize("cmd", K2_WRITES)
