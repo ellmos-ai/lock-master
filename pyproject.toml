@@ -104,6 +104,7 @@ ignore = ["E501"]
 "tests/test_plugin_guard_review71.py" = ["F811"]
 "tests/test_plugin_guard_git_c_worktree.py" = ["F811"]
 "tests/test_plugin_guard_t107.py" = ["F811"]
+"tests/test_review74_probes.py" = ["F811"]
 
 [tool.setuptools]
 py-modules = [

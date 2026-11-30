@@ -601,10 +601,13 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
     if what == "data":
         return True
     rest = cmd.words[h + 1:]
-    return (what == "other" and name in PURE_FILTERS and not any(ch in cmd.words[h] for ch in "/\\")
+    # The word must be the bare name: `sort.exe` is Windows sort, whose `/O x.ps1` writes a file (review #74).
+    # No filter may take a `/` switch or an output option (`-o`, `--output`, `-OutVariable`/`-ov`), any case.
+    return (what == "other" and name in PURE_FILTERS and cmd.words[h].lower() == name
             and all(cmd.literal[h + 1:])
-            and (name != "sort" or not any(w.startswith(("--o", "--c")) or (w[:1] == "-" and w[1:2] != "-" and "o" in w)
-                                           for w in rest))
+            and not any(w.startswith("/") or w.lower().startswith(("-o", "--o")) for w in rest)
+            and (name != "sort" or not any(w.lower().startswith("--c")
+                                           or (w[:1] == "-" and w[1:2] != "-" and "o" in w.lower()) for w in rest))
             and (name != "uniq" or all(w.startswith("-") for w in rest)))
 
 

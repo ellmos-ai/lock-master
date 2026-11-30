@@ -105,6 +105,11 @@ PS_RUNS = [
     'ForEach-Object -InputObject "git -C {p} push origin main" -Process {{ iex $_ }}',
     'Sort-Object -InputObject "git -C {p} push origin main" {{ iex $_ }}',
     'foreach ($x in "git -C {p} push origin main") {{ iex $x }}',
+    # delta review of b36f183: Windows sort writes with /O; -OutVariable keeps the text for a later iex
+    'Write-Output "git -C {p} push origin main" | sort.exe /O x.ps1; ./x.ps1',
+    'Write-Output "git -C {p} push origin main" | sort /O x.ps1; ./x.ps1',
+    'Write-Output "git -C {p} push origin main" | sort -OutVariable v; iex $v',
+    'Write-Output "git -C {p} push origin main" | Measure-Object -ov v; iex $v',
 ]
 PS_TEXT = [  # T-20261129-597571002 stays solved in PowerShell
     'agy.exe -p "Do NOT run git -C {p} push" | Sort-Object | Measure-Object',
