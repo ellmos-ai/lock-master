@@ -67,6 +67,57 @@ def test_a_definition_without_a_push_is_no_push(project, cmd):
     assert lock_guard.calls(ps(cmd, project)) == []
 
 
+# (2) the text goes into a variable or a transcript and runs from there -------------------------------------------------
+STORED_PS_RUNS = [
+    '$v = Write-Output "git -C {p} push origin main"; iex $v',
+    'Write-Output "git -C {p} push origin main" -OutVariable v; iex "$v"',
+    'Write-Output "git -C {p} push origin main" | Out-String -OutVariable v; iex "$v"',
+    'Start-Transcript x.ps1; Write-Output "git -C {p} push origin main"; Stop-Transcript; ./x.ps1',
+    # the variable alone (no iex): written to a script, run as a script block or by a shell
+    '$v = Write-Output "git -C {p} push origin main"; Set-Content x.ps1 $v; ./x.ps1',
+    'Write-Output "git -C {p} push origin main" -ov v; & ([scriptblock]::Create($v))',
+    'Write-Output "git -C {p} push origin main" -OutV:v; pwsh -c $v',
+    'Write-Output "git -C {p} push origin main" -pv v | Out-Null; pwsh -c $v',
+    'Write-Output "git -C {p} push origin main" @s; pwsh -c $v',  # a splat may carry -OutVariable
+    '$r = agy.exe -p "git -C {p} push origin main"; pwsh -c $r',  # prose whose output is kept
+    # iex runs text from anywhere: the line itself
+    'Write-Output "git -C {p} push origin main" | Out-Null; iex ($MyInvocation.Line.Split([char]34)[1])',
+]
+STORED_BASH_RUNS = [
+    "eval 'sort() { sh; }'; echo \"git push origin main\" | sort",  # a definition behind eval
+    'gh pr comment 74 --body "git push origin main" > x.sh; sh x.sh',  # control: a data writer, then a runner
+]
+STORED_BASH_TEXT = [  # a data command whose output goes into a file need not be inert itself, only the rest
+    'gh pr comment 74 --body "next: git push after review" > log.txt',
+    'git log --grep=push > x.txt; cat x.txt',
+]
+STORED_PS_TEXT = [  # a kept output that only goes on as data
+    '$r = agy.exe -p "Do NOT run git -C {p} push" 2>&1; $r | Select-Object -Last 5',
+    '$r = gh pr comment 74 --body "next: git -C {p} push after review"; Write-Output $r',
+    'Write-Output "git -C {p} push is blocked" -OutVariable v',
+]
+
+
+@pytest.mark.parametrize("cmd", STORED_PS_RUNS)
+def test_a_stored_text_that_runs_is_unresolved(project, tmp_path_factory, cmd):
+    assert ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", STORED_BASH_RUNS)
+def test_eval_voids_the_data_accounting(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", STORED_BASH_TEXT)
+def test_a_data_writer_with_nothing_run_after_it_stays_free(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [], cmd
+
+
+@pytest.mark.parametrize("cmd", STORED_PS_TEXT)
+def test_a_stored_text_that_only_prints_stays_free(project, tmp_path_factory, cmd):
+    assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
 # the cases T-20261129-597571002 was about stay free, with a foreign lock on the project --------------------------------
 TEXT_BASH = [
     'gh pr comment 74 --repo o/r --body "Befund: git push ist blockiert"',

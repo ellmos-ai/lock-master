@@ -350,6 +350,7 @@ class _Cmd:
     def __init__(self):
         self.words, self.literal, self.subs, self.redirects, self.bodies, self.sep = [], [], [], [], [], ""
         self.rlit = []  # per redirection: is its target literal (PowerShell lexer only)
+        self.captures = False  # its pipeline's output goes into a variable: `$v = ...`, -OutVariable (PowerShell only)
 
 
 class _Lexer:
@@ -364,7 +365,7 @@ class _Lexer:
     def __init__(self, text: str):
         self.s, self.i, self.odd, self.comments = text, 0, False, 0  # comments: how many mention a push
         self.hides = False
-        self.voids = False  # the line may give a command another meaning: no text in it is data (DEFINERS)
+        self.voids = False  # the line may give a command another meaning: no text in it is data (DEFINERS, RERUNS)
 
     def script(self, closer: bool = False) -> list[_Cmd]:
         s, cmds, cmd, pending = self.s, [], _Cmd(), []
@@ -621,8 +622,9 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
 
 
 def _voids(cmds: list[_Cmd]) -> bool:
-    """Does a command, also inside `$(...)` or a block, define a function or an alias (DEFINERS)?"""
-    return any(_kind(c)[1] in DEFINERS or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
+    """Does a command, also inside `$(...)` or a block, define a function or an alias (DEFINERS) or run text from where
+    the accounting cannot follow it (RERUNS)?"""
+    return any(_kind(c)[1] in DEFINERS | RERUNS or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
 
 
 def _inert(cmds: list[_Cmd]) -> bool:
@@ -693,13 +695,11 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
                              for text, live in cmd.bodies)
             writes = name in PS_WRITES or any(kd[1] == "tee" for kd in kinds[k:]) or any(  # Set-Content f 'text'
                 op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-")) for later in pipe[k:]
-                for op, t in later.redirects)
+                for op, t in later.redirects) or any(c.captures for c in pipe)  # a variable keeps it, as a file does
             if bad:
                 f["found"].append(UNRESOLVED)
-            elif safe and _tree_mentions([cmd]) and writes:
-                f["wrote"] = True  # a text naming a push went into a file: only fine if nothing runs files
-            elif prosed and writes:
-                f["writers"].append(cmd)  # its output may carry the text into a file: the rest must run no file
+            elif writes and (prosed or (safe and _tree_mentions([cmd]))):
+                f["writers"].append(cmd)  # the text may go into a file or a variable: the rest must run nothing
         if not top:
             continue
         h, name, _sub, _chain, kind = kinds[0]
@@ -730,7 +730,8 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
     in command position, resolved through `cd <dir>` segments joined by `&&`, `;` or newlines (a pipe into a filter
     and `2>&1` are fine), or as data no command runs. Whatever is not proven -- subshells, `||`, `&`, assignments,
     other git global options, wrappers, interpreters, a shell reading a heredoc or a pipe, a text written to a file
-    and a command that could run that file -- turns the result into UNRESOLVED, which the hook denies. Paths may be
+    or a variable and a command that could run it, a function or alias defined in the line, `iex`/`eval` -- turns the
+    result into UNRESOLVED, which the hook denies. Paths may be
     written as `C:/...`, as Git Bash `/c/...` or quoted as `"C:\\..."`; unquoted backslashes are removed by bash.
 
     A command that says `git` but not push is split as well, for one rule only: a git call whose subcommand word is
@@ -743,11 +744,11 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
     lexer = lexer_class(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "wrote": False, "odd": lexer.odd, "calls": [], "moves": False, "writers": []}
+        f = {"found": [], "odd": lexer.odd, "calls": [], "moves": False, "writers": []}
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
-        if pushy and ((f["wrote"] and not _inert(cmds)) or (f["writers"] and not _inert(rest))
+        if pushy and ((f["writers"] and not _inert(rest))
                       or not (lexer.comments or _tree_mentions(cmds))
                       or ((lexer.voids or _voids(cmds)) and _tree_mentions(cmds))):
             found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood
@@ -795,6 +796,12 @@ CMD_DELETES = {"del", "erase", "rd", "rmdir"}  # cmd.exe's own, behind `cmd /c`
 CMD_RUN = re.compile(r"/[ckr]", re.IGNORECASE)  # cmd /c, /k, /r: the rest is a command line
 GIT_WRITES = {"checkout", "restore", "clean"}  # with paths: they overwrite or remove files of the work tree
 PS_OPAQUE = {"invoke-expression", "iex", "invoke-command", "icm"}  # run text or another session: nothing to read
+# Run text from where the accounting cannot follow it: a variable filled earlier in the line, `$MyInvocation.Line`, a
+# transcript of the output (T-20261130-200520643): with one of them, no text naming a push in the line is data (_voids)
+RERUNS = {*PS_OPAQUE, "eval", "start-transcript"}
+# -OutVariable and its kin keep a command's output in a variable, like `$v = ...` (_Cmd.captures): it may run later
+PS_CAPTURE_PARAMS = ("outvariable", "pipelinevariable", "errorvariable", "warningvariable", "informationvariable")
+PS_VARIABLE = re.compile(r"\$(?:\{[^}]*\}|[\w:]+)")  # `$r` alone prints its value
 PS_COMPARE = re.compile(r"-[ci]?(?:not)?(?:eq|ne|gt|ge|lt|le|like|match|contains|in|is|replace|split)", re.IGNORECASE)
 PS_SCRIPT = re.compile(r"\.psm?1$|[/\\](?!.*\.(?:exe|com|bat|cmd)$)[^/\\]*$", re.IGNORECASE)  # a script: it may cd
 PS_SHELLS = {"powershell", "pwsh"}
@@ -812,28 +819,42 @@ PS_HOT = re.compile(r"push|git|>|(?<![\w-])(?:" + "|".join(
     + r")(?![\w-])|" + PS_DOTNET_TEXT, re.IGNORECASE)
 
 
+def _ps_captures(word: str, literal: bool) -> bool:
+    """Does the word keep the command's output in a variable: -OutVariable and its kin, also abbreviated (-ov, -OutV,
+    -pv ...), or a splat that may carry one (`@params`)?"""
+    if word[:1] == "@" and word[1:2].isalpha() and not literal:
+        return True
+    flag = word[1:].partition(":")[0].lower() if word[:1] == "-" else ""
+    return flag in ("ov", "pv", "ev", "wv", "iv") or (len(flag) > 1 and any(p.startswith(flag) for p in PS_CAPTURE_PARAMS))
+
+
 def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     """Make a PowerShell statement look like the bash one _check understands: no call operator or `$x =` in front, the
-    directory commands are `cd`, the commands that only print or read are bash's data commands. A command that is a
+    directory commands are `cd`, the commands that only print or read are bash's data commands (so is a variable alone);
+    `$x =` and -OutVariable mark the statement as one whose output is kept (_Cmd.captures). A command that is a
     variable or an expression (`& $exe ...`), a script (`./mv.ps1`, also behind `.` or `&`) or text run as code
     (`iex`) makes the line odd: it could do anything, `cd` included -- in the same runspace, also from inside `$(...)`
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
         lexer.voids = lexer.voids or any(PS_DEFINED.match(w) for w in words)  # before `$function:x =` is dropped
+        called = False
         while words:
             if literal[0] and words[0] in ("&", "."):
                 lexer.odd = lexer.odd or len(words) > 1 and (not literal[1] or words[1] == "(...)")
-                drop = 1
+                drop, called = 1, True
             elif len(words) > 1 and words[0][:1] == "$" and words[1] in ("=", "+="):
-                drop = 2
+                drop, cmd.captures = 2, True
             else:
                 break
             del words[:drop], literal[:drop], subs[:drop]
+        cmd.captures = cmd.captures or any(map(_ps_captures, words, literal))
         if words and literal[0] and (words[0].lower().removesuffix(".exe") in PS_OPAQUE or PS_SCRIPT.search(words[0])):
             lexer.odd = True
         if len(words) > 1 and not literal[0] and words[0][:1] == "$" and literal[1] and PS_COMPARE.fullmatch(words[1]):
             words[0], literal[0] = "echo", True  # `$_ -match 'push'`: an expression, it runs nothing
+        if not called and len(words) == 1 and not literal[0] and PS_VARIABLE.fullmatch(words[0]):
+            words[0], literal[0] = "echo", True  # `$r | Select-Object -Last 5`: prints the value, runs nothing
         if words and literal[0] and not any(ch in words[0] for ch in "/\\"):
             name = words[0].lower().removesuffix(".exe")
             if name in PS_CD:

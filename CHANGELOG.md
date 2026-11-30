@@ -15,6 +15,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   definition may give the data command, the filter or the program given prose another meaning, so a push named in the
   line is unresolved (`grep()` and `function Select-Object` were open on main too). Tests:
   `tests/test_plugin_guard_t200.py`.
+- PowerShell: output kept in a variable counts as written to a file -- `$v = Write-Output "..."`, `-OutVariable`/`-ov`
+  and its kin (`-PipelineVariable`, `-ErrorVariable` ..., also abbreviated or behind a splat): then nothing else in the
+  line may run anything (`$v = ...; Set-Content x.ps1 $v; ./x.ps1`, `-ov v; & ([scriptblock]::Create($v))`,
+  `pwsh -c $v`). A variable alone prints its value: `$r = agy -p "..."; $r | Select-Object -Last 5` stays free.
+- `iex`/`Invoke-Expression`, `icm`/`Invoke-Command`, bash `eval` and `Start-Transcript` in a line that names a push
+  leave it unresolved: they run text from where the accounting cannot follow it (a variable, `$MyInvocation.Line`, a
+  definition behind `eval '...'`, a transcript file).
+- A data command whose output goes into a file or a variable need not be inert itself, only the rest of the line, as
+  for a program given prose: `gh pr comment --body "... git push ..." > log.txt` and `git log --grep=push > x.txt`
+  were denied, now pass; `... > x.sh; sh x.sh` stays denied.
 
 ### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
 
