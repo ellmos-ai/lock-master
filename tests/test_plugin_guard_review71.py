@@ -436,9 +436,11 @@ def test_a_data_command_that_mentions_push_is_not_a_push(project, cmd):
     assert not denied(ps(cmd.format(p=project.as_posix()), project)), cmd
 
 
-@pytest.mark.xfail(strict=True, reason="a scriptblock is code: its text stays unresolved, see T-20261129-597571002")
 def test_a_scriptblock_that_mentions_push_is_not_a_push(project):
+    """T-20261129-597571002: `$_ -match 'push'` is an expression, it runs nothing; a call in the block still counts."""
     assert not denied(ps("git log --oneline | Where-Object { $_ -match 'push' }", project))
+    assert denied(ps("git log --oneline | Where-Object { & $_ 'push' }", project))  # negative control
+    assert denied(ps("Get-Item x | ForEach-Object { git push }", project))
 
 
 def test_bash_reference_leaves_writes_alone_and_denies_pushd(project):

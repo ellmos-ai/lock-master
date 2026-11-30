@@ -121,3 +121,48 @@ def test_a_cd_target_is_checked_against_locks_without_lease_or_claim(project, mo
     assert seen == [("claim", src / "a.py"), ("lease", src / "a.py")]
     write_lock(project / "src", "LOCK.txt", **FOREIGN)
     assert denied(ps("cd src; Set-Content $p x", project))
+
+
+# --- T-20261129-597571002: text about a push given to a program is no push --------------------------------------------
+
+TEXT_ABOUT_A_PUSH = [  # the reported false alarms, and the ones this session's own commands met
+    'agy.exe --dangerously-skip-permissions -p "Reply with OK. Do NOT run git add/commit/push." > probe.log 2>&1',
+    '"C:/Users/U/AppData/Local/agy/bin/agy.exe" --add-dir "$D" -p "Do NOT run git add/commit/push."',
+    'usmc --agent claude-code note "ERLEDIGT: x || OFFEN: git push nach Review"',
+    'gh release create v1 --notes "run git push --tags first"', 'rg -n "git push" plugin',
+    'grep -E "git (add|commit|push)" x.txt | sort', "git stash push -q a.py && python -m pytest -q tests/a.py",
+    'agy -p "Do NOT run git push." > probe.log 2>&1; cat probe.log', 'agy -p "no git push" | tee probe.log',
+]
+RUNS_THE_TEXT = [  # adversarial probes: the text reaches something that runs it
+    'bash -c "git push"', 'sh -c "cd x && git push"', 'eval "git push"', 'pwsh -Command "git push"',
+    'cmd //c "git push origin main"', 'echo x | xargs -I{} sh -c "git push"', "python -c \"import os; os.system('git push')\"",
+    'nohup bash -c "git push origin main"', 'env X=1 bash -c "git push"', 'sudo sh -c "git push"',
+    'ssh host "cd repo && git push"', 'find . -exec sh -c "git push" \\;', 'flock /tmp/l -c "git push"',
+    'agy -p "x git push" | sh', 'timeout 5 sh -c "git push"', './run.sh "git push"', 'npm run push', 'usmc note push',
+    'make "git push"', 'git -c alias.p="!git push" p', 'docker exec c sh -c "git push"', 'watch "git push"',
+    'agy <<EOF\ngit push\nEOF', 'agy -p "$(git push)"', "./agy 'git push'", "/usr/local/bin/tool 'git push'",
+    'agy -p "git push" > x.sh; bash x.sh', 'agy -p "git push" > conftest.py && pytest', "alias p='git push'; p",
+    "trap 'git push' EXIT", "printf -v c 'git push'; $c", 'gh alias set --shell p "git push origin"',
+]
+
+
+@pytest.mark.parametrize("cmd", TEXT_ABOUT_A_PUSH)
+def test_text_about_a_push_given_to_a_program_is_no_push(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [], cmd
+    assert not denied(bash(cmd, project)), cmd
+
+
+@pytest.mark.parametrize("cmd", RUNS_THE_TEXT)
+def test_text_about_a_push_given_to_something_that_runs_it_stays_unresolved(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+    assert denied(bash(cmd, project)), cmd  # with or without a lock
+
+
+@pytest.mark.parametrize("cmd, denies", [
+    ('agy.exe -p "Do NOT run git add/commit/push." 2>&1 | Out-String', False),
+    ("usmc note 'OFFEN: git push nach Review'", False), ('pwsh -c "git push"', True),
+    ("Start-Process git -ArgumentList 'push origin main'", True), ("iex 'git push'", True),
+    ("Set-Content notes.md 'next: git push'", False), ("Set-Content r.ps1 'git push'; ./r.ps1", True),
+])
+def test_text_about_a_push_in_powershell(project, cmd, denies):
+    assert denied(ps(cmd, project)) == denies, cmd

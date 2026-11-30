@@ -7,6 +7,27 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: text about a push is no push (T-20261129-597571002)
+
+- A line that only mentioned a push as text given to a program was denied with "could not resolve the repository of
+  this git push", with or without a lock: `agy.exe -p "Reply with OK. Do NOT run git add/commit/push." > probe.log`,
+  `usmc note "... git push ..."`, `rg -n "git push"`, `grep -E "git (add|commit|push)" x | sort`.
+- Now an argument with a blank in it is data when the program runs no text: not on the new `RUNNERS` list (shells,
+  `eval`/`source`, wrappers such as `nohup`/`env`/`sudo`/`timeout`/`xargs`/`ssh`/`docker`, interpreters, `make`/`npm`/`uv`,
+  `find`/`awk`/`sed`, PowerShell's `iex`/`Start-Process`/`Start-Job`, and builtins that keep text for later: `alias`,
+  `trap`, `printf -v`, `declare` ...), named bare or by a path to an `.exe`/`.com` (any other path or a script name may
+  run its arguments), with no runner or `-c`/`-e`/`--command`/`--exec`-style option before the argument, and with no
+  later pipeline stage that runs (a data command's output may now also go to such a program: `grep ... | sort`). When the
+  program's output or a PowerShell write cmdlet carries the text into a file (`>`, `tee`, `Set-Content f '...'`), the
+  rest of the line must run nothing but data commands and `cd`, as for `echo ... > f` before.
+- PowerShell: a comparison expression (`$_ -match 'push'`) runs nothing; the strict xfail for
+  `Where-Object { $_ -match 'push' }` is a regular test now.
+- Still unresolved, and tested as adversarial probes: `bash -c`, `sh -c`, `eval`, `pwsh -Command`, `cmd //c`, `xargs sh -c`,
+  `python -c`, `nohup bash -c`, `env`/`sudo`/`timeout`/`flock -c`/`watch`/`ssh`/`docker exec`, `find -exec`,
+  `./run.sh "..."`, `./agy '...'`, `npm run push`, `make "..."`, `git -c alias...`, `agy -p "..." | sh`, a heredoc or
+  `$(...)` given to the program, `agy -p "..." > x.sh; bash x.sh`, `alias`/`trap`/`printf -v`, `gh alias set --shell`.
+- Known open way (README): a runner not on the list, e.g. a script on PATH named without extension.
+
 ### Plugin guard: the location of a PowerShell line (T-20261129-107563884, F3-F5)
 
 - (F3) PowerShell runs `$(...)`, a script (`./mv.ps1`, `. ./mv.ps1`, `& ./mv.ps1`) and `iex`/`Invoke-Command` in the

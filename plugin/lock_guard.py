@@ -98,6 +98,28 @@ REDIRECTS = {"<", ">", ">>", ">|", "<>", "<&", ">&", "&>", "&>>", "<<", "<<-", "
 FILE_WRITES = {">", ">>", ">|", "<>", "&>", "&>>"}  # and `>&` followed by a file name
 SEPARATORS = {";", "\n", "&&", "|", "|&"}  # ||, &, ;;, ( and ) leave a found push unresolved
 DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tee"}  # run nothing they read
+# Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
+# with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
+# is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
+# seen (README, known open ways).
+RUNNERS = {
+    "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "busybox", "pwsh", "powershell", "cmd",
+    "command", "builtin", "eval", "exec", "source", ".", "xargs", "parallel", "env", "sudo", "doas", "su", "runas",
+    "nohup", "nice", "ionice", "time", "timeout", "stdbuf", "setsid", "chronic", "watch", "flock", "script", "expect",
+    "ssh", "wsl", "docker", "podman", "kubectl", "python", "python3", "python2", "py", "pypy", "pypy3", "node", "nodejs",
+    "deno", "bun", "tsx", "ts-node", "perl", "ruby", "php", "lua", "luajit", "tclsh", "wish", "osascript", "rscript",
+    "julia", "awk", "gawk", "mawk", "nawk", "sed", "find", "make", "gmake", "npm", "npx", "pnpm", "yarn", "uv", "uvx",
+    "pipx", "poetry", "conda", "pdm", "hatch", "tox", "nox", "vim", "nvim", "vi", "emacs", "tmux", "screen", "at",
+    "batch", "crontab", "schtasks", "start", "invoke-expression", "iex", "invoke-command", "icm", "start-process",
+    "saps", "start-job", "sajb", "start-threadjob", "invoke-item", "ii",
+    # builtins that keep the text for later: `printf -v c '...'; $c`, `alias p='...'; p`, `trap '...' EXIT`
+    "printf", "alias", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "let",
+    "set", "trap", "function", "bind", "fc", "hash", "complete", "coproc", "set-alias", "new-alias", "set-variable",
+    "new-variable", "sv", "set-item", "si"}
+RUN_FLAGS = {"-c", "-e", "--command", "--eval", "--exec", "--execute", "-exec", "-execdir", "-ok", "-okdir", "-ex",
+             "-command", "/c", "/k", "/r", "--shell"}  # an option whose value is run (`flock f -c "..."`); longer: any case
+SCRIPT_FILE = re.compile(r"\.(?:sh|bash|zsh|ksh|fish|ps1|psm1|py|pyw|js|mjs|cjs|ts|pl|rb|php|lua|bat|cmd|vbs|wsf|jar)$",
+                         re.IGNORECASE)  # a command word naming a script: it may run its arguments
 GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash", "status", "switch", "tag",
             "worktree", "rev-parse", "rev-list", "merge-base"}  # not
 # grep: `git grep -O<pager>` runs its value through the shell
@@ -527,6 +549,23 @@ def _tree_mentions(cmds: list[_Cmd]) -> bool:
                for c in cmds)
 
 
+def _runs(cmd: _Cmd, kind: tuple, upto: int | None = None) -> bool:
+    """May the command run text it is given -- as its input, or as an argument before word `upto`? False for data
+    commands, cd and the other programs named bare (found on PATH) or by a path to an .exe/.com; True for git (aliases,
+    hooks), a command word that is no literal, names a script or another path (`./cat` can be any script), a RUNNER,
+    and a program with a RUNNER or a RUN_FLAGS option among those words (`nohup sh -c ...`)."""
+    h, name, _sub, _chain, what = kind
+    if what in ("data", "cd", "empty"):
+        return False
+    word = cmd.words[h] if what == "other" and name is not None else ""
+    if not word or name in RUNNERS or SCRIPT_FILE.search(word) or (
+            any(ch in word for ch in "/\\") and not re.search(r"\.(?:exe|com)$", word, re.IGNORECASE)):
+        return True
+    return any(lit and (_name(w) in RUNNERS or (f := w.split("=", 1)[0]) in RUN_FLAGS
+                        or (len(f) > 2 and f.lower() in RUN_FLAGS))
+               for w, lit in zip(cmd.words[h + 1:upto], cmd.literal[h + 1:upto]))
+
+
 def _inert(cmds: list[_Cmd]) -> bool:
     """Runs nothing but data commands and cd, also inside `$(...)` and heredoc bodies -- so a file written earlier in
     the same command line cannot run."""
@@ -576,23 +615,30 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
                 continue
             if kind not in ("empty", "cd") and not (kind == "data" and (name != "git" or cmd.words[sub] in GIT_READ)):
                 f["moves"] = True  # the line can change HEAD, a branch or the config before the push runs
-            safe = kind == "data" and all(kd[4] == "data" for kd in kinds[k + 1:])  # nothing later runs the output
-            bad = False
+            quiet = not any(map(_runs, pipe[k + 1:], kinds[k + 1:]))  # no later stage runs the output
+            safe = kind == "data" and quiet
+            bad = prosed = False
             for i, (word, subs) in enumerate(zip(cmd.words, cmd.subs)):
                 for inner in subs:
                     _check(inner, here, False, f)  # a push inside, also one with a run-time subcommand
                     bad = bad or (not (safe and i > h) and _tree_mentions(inner))
-                bad = bad or (_mentions(word) and not (i > h and (safe or kind == "cd")))
+                prose = kind == "other" and quiet and any(c.isspace() for c in word) and not _runs(cmd, kinds[k], i)
+                bad = bad or (_mentions(word) and not (i > h and (safe or kind == "cd" or prose)))  # prose: words with
+                # a blank, given to a program that runs none (`agy -p "... git push ..."`); one word may be a script
+                # or a target the program runs (`npm run push`, `make push`)
+                prosed = prosed or (prose and _mentions(word))
             bad = bad or any(_mentions(t) and not (safe or op in FILE_WRITES or op == ">&") for op, t in cmd.redirects)
             bad = bad or any(_mentions(text) and not (safe and not (live and any(x in text for x in LIVE)))
                              for text, live in cmd.bodies)
+            writes = name in PS_WRITES or any(kd[1] == "tee" for kd in kinds[k:]) or any(  # Set-Content f 'text'
+                op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-")) for later in pipe[k:]
+                for op, t in later.redirects)
             if bad:
                 f["found"].append(UNRESOLVED)
-            elif safe and _tree_mentions([cmd]) and (
-                    any(kd[1] == "tee" for kd in kinds[k:])
-                    or any(op in FILE_WRITES or (op == ">&" and not (t.isdigit() or t == "-"))
-                           for later in pipe[k:] for op, t in later.redirects)):
+            elif safe and _tree_mentions([cmd]) and writes:
                 f["wrote"] = True  # a text naming a push went into a file: only fine if nothing runs files
+            elif prosed and writes:
+                f["writers"].append(cmd)  # its output may carry the text into a file: the rest must run no file
         if not top:
             continue
         h, name, _sub, _chain, kind = kinds[0]
@@ -636,10 +682,12 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
     lexer = lexer_class(command)
     try:
         cmds = lexer.script()
-        f = {"found": [], "wrote": False, "odd": lexer.odd, "calls": [], "moves": False}
+        f = {"found": [], "wrote": False, "odd": lexer.odd, "calls": [], "moves": False, "writers": []}
         _check(cmds, Path(cwd), True, f)
         found = f["found"]
-        if pushy and ((f["wrote"] and not _inert(cmds)) or not (lexer.comments or _tree_mentions(cmds))):
+        rest = [c for c in cmds if not any(c is w for w in f["writers"])]
+        if pushy and ((f["wrote"] and not _inert(cmds)) or (f["writers"] and not _inert(rest))
+                      or not (lexer.comments or _tree_mentions(cmds))):
             found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood
     except (_Unsupported, RecursionError):  # RecursionError: $(...) nested hundreds of levels deep
         return [(UNRESOLVED, None)] if pushy or lexer.hides else []
@@ -685,6 +733,7 @@ CMD_DELETES = {"del", "erase", "rd", "rmdir"}  # cmd.exe's own, behind `cmd /c`
 CMD_RUN = re.compile(r"/[ckr]", re.IGNORECASE)  # cmd /c, /k, /r: the rest is a command line
 GIT_WRITES = {"checkout", "restore", "clean"}  # with paths: they overwrite or remove files of the work tree
 PS_OPAQUE = {"invoke-expression", "iex", "invoke-command", "icm"}  # run text or another session: nothing to read
+PS_COMPARE = re.compile(r"-[ci]?(?:not)?(?:eq|ne|gt|ge|lt|le|like|match|contains|in|is|replace|split)", re.IGNORECASE)
 PS_SCRIPT = re.compile(r"\.psm?1$|[/\\](?!.*\.(?:exe|com|bat|cmd)$)[^/\\]*$", re.IGNORECASE)  # a script: it may cd
 PS_SHELLS = {"powershell", "pwsh"}
 PS_START = {"start-process", "saps", "start"}
@@ -720,6 +769,8 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
             del words[:drop], literal[:drop], subs[:drop]
         if words and literal[0] and (words[0].lower().removesuffix(".exe") in PS_OPAQUE or PS_SCRIPT.search(words[0])):
             lexer.odd = True
+        if len(words) > 1 and not literal[0] and words[0][:1] == "$" and literal[1] and PS_COMPARE.fullmatch(words[1]):
+            words[0], literal[0] = "echo", True  # `$_ -match 'push'`: an expression, it runs nothing
         if words and literal[0] and not any(ch in words[0] for ch in "/\\"):
             name = words[0].lower().removesuffix(".exe")
             if name in PS_CD:
