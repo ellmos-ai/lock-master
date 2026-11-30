@@ -328,7 +328,9 @@ operations: git-push, deploy
 This repository is also a Claude Code plugin. It makes Claude respect the locks of other agents automatically:
 
 - **Hooks:** before every `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, and before `git push` (through `Bash` or
-  `PowerShell`; the PowerShell tool's `Set-Content`, `Remove-Item`, `Move-Item`, `>` and the like count as edits, and what
+  `PowerShell`; the PowerShell tool's `Set-Content`, `Remove-Item`, `Move-Item`, `>`, `Expand-Archive`/`Compress-Archive
+  -DestinationPath`, `Invoke-WebRequest`/`Invoke-RestMethod -OutFile`, `Export-Csv`, `cmd /c del|erase|rd`, `robocopy`,
+  `xcopy`, `git checkout -- <paths>`, `git restore` and `git clean` and the like count as edits, and what
   cannot be read without running it is denied when a foreign lock covers the working directory -- such a path from a
   free directory into a locked one, a variable or pipeline input, is not seen, as in Bash), the plugin checks
   the target with `active_locks_for_path()` and denies the call when a foreign active lock covers it, or when another
@@ -341,6 +343,45 @@ This repository is also a Claude Code plugin. It makes Claude respect the locks 
 - **Commands:** `/ellmos-lock-master:lock`, `/ellmos-lock-master:unlock`, `/ellmos-lock-master:locks`,
   `/ellmos-lock-master:message`.
 - **Skill:** `lock-protocol` (when to lock, lock types, fencing, release).
+
+**Known open ways.** The hook guards against accidental writes and pushes; it is no sandbox. It reads commands whose
+targets are literal; these it does not see, on purpose:
+
+- writes from code it does not run: `python -c "open(...)"`, `node -e`, `New-Object IO.StreamWriter` and other .NET
+  objects (only `[IO.File]::` and `[IO.Directory]::` calls count), a script file -- reading code is no guard's job;
+- obfuscated commands: `cmd /c g^it pu^sh`, `cmd /c d^el x` (cmd.exe removes `^`, the letters never appear in the text),
+  a push spelled without its letters (a variable, a git alias, a script);
+- file writes in the `Bash` tool (only its pushes are checked), and a path that is not literal from a free working
+  directory into a locked one (a variable, pipeline input);
+- a recursive write to a folder (`Remove-Item -Recurse`, `robocopy /MIR`, `git clean` of a folder) is checked against the
+  locks on that folder and above it, not against locks in its subfolders;
+- what a push publishes is read against the remote-tracking refs of this clone: `-f`/`--force`/`+` against a stale one
+  (what others pushed since the last fetch; fetch first or use `--force-with-lease`), a fetch refspec other than the
+  default, `--all`/`--branches` without force for the branches other than HEAD's, a branch whose tracking ref is gone,
+  and a refspec without colon that `push.default=upstream` maps to another branch;
+- a program that runs the text it is given but is not on the guard's list of runners (`RUNNERS` in
+  `plugin/lock_guard.py`: shells, wrappers such as `nohup`/`sudo`/`xargs`/`ssh`, interpreters, `make`/`npm`, `tar`,
+  `ex`/`ed`, `sqlite3`, `wmic`, `Add-Type`, the keywords `for`/`select`/`foreach`, builtins such as `alias`/`trap`):
+  text naming a push in its arguments reads as data;
+- writes that are no edits to the guard: `cmd /c` with `copy`, `move` or a redirect (`cmd /c "echo x > f"`; only
+  `del`/`erase`/`rd` count), `git checkout <path>` and `git checkout HEAD~1 <path>` without `--`, `git reset --hard`,
+  `git stash`, and a branch switch (`git checkout main`, `git switch`), which rewrites the work tree.
+
+Text about a push is no push: `agy -p "... Do NOT run git push ..."`, `usmc note "... git push ..."` or
+`rg "git push"` pass, with or without a lock. That holds for an argument with a blank in it, given to a program named
+bare or by a path to an `.exe`, with no runner, `-c`/`-e`/`--command`-style option (also with its value attached:
+`--exec="..."`, `-c"..."`) or script in front of it and no PowerShell block that runs code; every later pipeline stage
+must be a data command or a pure filter (`head`, `tail`, `wc`, `cut`, `sort` without `-o`/`--compress-program`, `uniq`
+without file arguments, `Out-String`, `Select-Object`, `Sort-Object`, `Measure-Object`) with no `$(...)` or block that
+runs code; and when the program's output goes into a file, nothing else in the line may run one. Otherwise, as
+before, the line is not understood and a push in it is unresolved (`bash -c "git push"`, `eval "..."`,
+`nohup sh -c "..."`, `./run.sh "git push"`, `npm run push`, `agy -p "..." | sh`, `... | dd of=x.sh; sh x.sh`,
+`... | Out-File x.ps1; ./x.ps1`).
+
+In PowerShell, relative paths follow each literal `cd` of the line's top level to an existing folder; after any other
+`cd` (a variable, `cd -`, one inside a block or `$(...)`) they are unclear, and the folders the literal `cd`s lead to
+are checked against locks too (no lease, no board claim). A script, `.`/`&` with a script path and `iex` may change the
+location, also inside `$(...)`: a push in such a line is denied, as an unresolved one.
 
 Install from the ellmos marketplace:
 

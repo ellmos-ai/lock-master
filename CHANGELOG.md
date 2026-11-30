@@ -7,6 +7,92 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
+
+- The second-instance review of PR #74 found 20 of 30 probes passing that main denied. Fixed, each one a regression
+  test (`tests/test_review74_probes.py`):
+  - a later pipeline stage must again be a data command, now also one of a few pure filters (`cut`, `sort` without
+    `-o`/`--output`/`--compress-program`, `uniq` with options only, `Sort-Object`, `Measure-Object`); before, any
+    program not on `RUNNERS` counted, so `| dd of=x.sh; sh x.sh`, `| cp /dev/stdin x.sh && bash x.sh`,
+    `| Out-File x.ps1; ./x.ps1`, `| Set-Content` and `| clip.exe` carried the text into a file or the clipboard;
+  - a later stage with a `$(...)` or a PowerShell block that runs code is no filter (`| grep "$(sh)"` reads the pipe,
+    `| Where-Object { iex $_ }`), and a block that runs code makes the command's own text no data
+    (`Where-Object -InputObject '...' { iex $_ }`); these were open on main too;
+  - `RUNNERS`: the keywords `for`, `select`, `foreach`, `ForEach-Object`/`%`, and `tar`, `zip`, `ex`/`view`/`rvim`/`gvim`,
+    `ed`, `dc`, `m4`, `gdb`, `ftp`/`sftp`, `sqlite3`, `duckdb`, `psql`, `mysql`, `socat`, `hyperfine`, `concurrently`,
+    `nodemon`, `watchexec`, `entr`, `forfiles`, `wmic`, `mshta`, `wscript`, `cscript`, `rundll32`, `Add-Type`,
+    `Invoke-WmiMethod`, `Invoke-CimMethod`, `nv`, `Set-Clipboard`/`scb`/`clip`;
+  - `RUN_FLAGS`: a `/` switch compares in any case (`forfiles /C "..."`), and the text word itself counts when its
+    option is attached (`nodemon --exec="..."`, `nc -c"..."`).
+- Still passing: `agy -p "..."`, `usmc note "..."`, `gh pr comment --body "..."`, `grep ... | sort | uniq -c`,
+  `agy -p "..." | cut -c1-80`, `... | Sort-Object | Measure-Object`, `Where-Object { $_ -match 'push' }`.
+- README, known open ways: `cmd /c` with `copy`/`move`/a redirect, `git checkout <path>` without `--`,
+  `git reset --hard`, `git stash` and a branch switch are no edits to the guard (main did not see them either).
+
+### Plugin guard: text about a push is no push (T-20261129-597571002)
+
+- A line that only mentioned a push as text given to a program was denied with "could not resolve the repository of
+  this git push", with or without a lock: `agy.exe -p "Reply with OK. Do NOT run git add/commit/push." > probe.log`,
+  `usmc note "... git push ..."`, `rg -n "git push"`, `grep -E "git (add|commit|push)" x | sort`.
+- Now an argument with a blank in it is data when the program runs no text: not on the new `RUNNERS` list (shells,
+  `eval`/`source`, wrappers such as `nohup`/`env`/`sudo`/`timeout`/`xargs`/`ssh`/`docker`, interpreters, `make`/`npm`/`uv`,
+  `find`/`awk`/`sed`, PowerShell's `iex`/`Start-Process`/`Start-Job`, and builtins that keep text for later: `alias`,
+  `trap`, `printf -v`, `declare` ...), named bare or by a path to an `.exe`/`.com` (any other path or a script name may
+  run its arguments), with no runner or `-c`/`-e`/`--command`/`--exec`-style option before the argument, and with no
+  later pipeline stage that runs (a data command's output may now also go to such a program: `grep ... | sort`). When the
+  program's output or a PowerShell write cmdlet carries the text into a file (`>`, `tee`, `Set-Content f '...'`), the
+  rest of the line must run nothing but data commands and `cd`, as for `echo ... > f` before.
+- PowerShell: a comparison expression (`$_ -match 'push'`) runs nothing; the strict xfail for
+  `Where-Object { $_ -match 'push' }` is a regular test now.
+- Still unresolved, and tested as adversarial probes: `bash -c`, `sh -c`, `eval`, `pwsh -Command`, `cmd //c`, `xargs sh -c`,
+  `python -c`, `nohup bash -c`, `env`/`sudo`/`timeout`/`flock -c`/`watch`/`ssh`/`docker exec`, `find -exec`,
+  `./run.sh "..."`, `./agy '...'`, `npm run push`, `make "..."`, `git -c alias...`, `agy -p "..." | sh`, a heredoc or
+  `$(...)` given to the program, `agy -p "..." > x.sh; bash x.sh`, `alias`/`trap`/`printf -v`, `gh alias set --shell`.
+- Known open way (README): a runner not on the list, e.g. a script on PATH named without extension.
+
+### Plugin guard: the location of a PowerShell line (T-20261129-107563884, F3-F5)
+
+- (F3) PowerShell runs `$(...)`, a script (`./mv.ps1`, `. ./mv.ps1`, `& ./mv.ps1`) and `iex`/`Invoke-Command` in the
+  same runspace, so a `cd` there moves a later push. Such a line now leaves the push unresolved (denied, as in Bash for
+  what it cannot resolve); before, `Write-Output $(iex 'cd X'); git push` was resolved to the working directory. A path
+  to a program (`& "C:\...\git.exe" push`) still resolves.
+- (F4) Relative paths of the writes follow each literal top-level `cd` to an existing folder. Before, any `cd` made them
+  unclear and only the cd target folder was checked: `cd C:/repo; Remove-Item system/hub/task.py` from a free folder
+  passed a lock on `system/`. After a `cd` that is not literal, `-`/`+`, a wildcard, a missing folder, or one inside a
+  block or `$(...)`, they stay unclear; a write before the first `cd` is in the working directory (a test that read it
+  as unclear now reads it exactly).
+- (F5) The folders the literal `cd`s lead to, checked when a write of the line is unclear, are areas: their locks count,
+  but neither a lease nor a team-board claim is taken or checked for them. Before, two sessions running
+  `cd src; Set-Content $p x` held each other off for the 900-s lease without any lock.
+
+### Plugin guard: PowerShell write ways with a literal target (T-20261129-107563884, K2)
+
+- The PowerShell tool's writes were read only from `Set-Content`, `Remove-Item`, `Move-Item`, `Copy-Item`, `New-Item`,
+  `Out-File`, `>` and their kin. Now also, each with its literal target: `cmd /c del|erase|rd|rmdir` (the line cmd.exe
+  runs, split at `&`, `|`, `<`, `>`), `robocopy` and `xcopy` (the destination; robocopy also `/LOG:` and, with `/MOV` or
+  `/MOVE`, the source), `Expand-Archive` and `Compress-Archive` (`-DestinationPath`, positional or named; Expand-Archive
+  without one: the location), `Invoke-WebRequest`/`Invoke-RestMethod -OutFile`, `Export-Csv -Path`, and git's
+  `checkout -- <paths>`, `restore <paths>` and `clean [<paths>]` (none: the location; not with `-n`/`--dry-run`), relative
+  to `-C`. What cannot be read (`%VAR%`, `--work-tree`, `--pathspec-from-file`, pathspec magic) is unresolved, as for the
+  other writes.
+- Fixed on the way: a positional argument binds after the parameters given by name, as in PowerShell
+  (`Copy-Item -Path a b` writes b; before, the guard read it as the source and found no target).
+- Left open on purpose, listed in the README under "Known open ways": writes from code (`python -c "open(...)"`,
+  `New-Object IO.StreamWriter`), obfuscated commands (`cmd /c g^it pu^sh`), and locks in subfolders of a folder written
+  recursively. Strict xfail tests keep them visible.
+
+### Plugin guard: push targets from the configuration (T-20261129-107563884, F1/F2)
+
+- (F1) A push without refspec (and without `--tags`/`--all`) pushes the `remote.<remote>.push` refspecs when there are
+  some; they are now read like refspecs of the line, each with its tree diff. Before, `remote.origin.push =
+  refs/heads/feat:refs/heads/main` and `git push` from another branch passed a foreign lock (L5). A `+` in a value
+  forces that refspec only; the rewind it makes is read from the diff, so `git push` with `+refs/heads/old:refs/heads/main`
+  now names the paths instead of leaving them unknown.
+- (F2) Without upstream `HEAD@{push}` has no ref, yet `push.autoSetupRemote` (or `push.default=current`) pushes to the
+  same-named branch: unless forced, the same-named remote-tracking ref is the diff base. Before, such a fast-forward of
+  `main` to published commits passed L5.
+- Limit (5) below is fixed by this; limits (1)-(4) and (6) stay (strict xfails).
+
 ### Plugin guard: tree diff per target ref (T-20261129-107563884, L5/L6)
 
 - What a push publishes was read only from its new commits (`git log ... --not --remotes`). A push without a new commit
