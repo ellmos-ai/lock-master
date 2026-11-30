@@ -67,3 +67,57 @@ def test_a_write_from_code_is_seen(project, tmp_path_factory, cmd):
     free = tmp_path_factory.mktemp("free")
     write_lock(project, "LOCK.txt", **FOREIGN)
     assert denied(ps(cmd.format(f=(project / "src" / "a.py").as_posix()), free))
+
+
+# --- F3-F5: the location of a PowerShell line -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("cmd", ["Write-Output $(iex 'cd {p}'); git push", "Write-Output $(. ./mv.ps1); git push",
+                                 "Write-Output $(& ./mv.ps1); git push", "Write-Output $(./tools/mv); git push",
+                                 "Invoke-Expression 'cd {p}'; git push"])
+def test_code_that_may_move_the_location_leaves_the_push_unresolved(project, tmp_path_factory, cmd):
+    """F3: PowerShell runs `$(...)`, a dot-sourced or called script and iex in the same runspace: a cd there moves the
+    push."""
+    free = tmp_path_factory.mktemp("free")
+    assert ("push", UNRESOLVED, None) in lock_guard.calls(ps(cmd.format(p=project.as_posix()), free)), cmd
+    plain = lock_guard.calls(ps("Write-Output $(Get-Date); & git.exe push", free))  # negative control
+    assert [(op, path) for op, path, _ in plain] == [("push", free.resolve())]
+
+
+@pytest.mark.parametrize("cmd, beside", [
+    ("cd {p}; Remove-Item system/hub/task.py", "cd {p}; Remove-Item src/a.py"),
+    ("Set-Location -Path {p}/system; rm hub/task.py", "Set-Location -Path {p}/src; rm a.py"),
+    ("cd {p}; cd system/hub; Set-Content task.py x", "cd {p}; cd src; Set-Content a.py x"),
+])
+def test_a_relative_write_after_a_literal_cd_lands_in_its_folder(project, tmp_path_factory, cmd, beside):
+    """F4: the location moves with each literal cd; a lock below the cd target counts for the file written there."""
+    free = tmp_path_factory.mktemp("free")
+    (project / "system" / "hub").mkdir(parents=True)
+    write_lock(project / "system", "LOCK.txt", **FOREIGN)
+    assert denied(ps(cmd.format(p=project.as_posix()), free)), cmd
+    assert not denied(ps(beside.format(p=project.as_posix()), free)), beside  # negative control: beside the lock
+
+
+def test_the_location_after_an_unclear_cd_is_unknown(project):
+    for cmd in ("cd $d; Remove-Item a.txt", "cd -; Remove-Item a.txt", "cd ./missing; Remove-Item a.txt",
+                "Write-Output $(cd src); Remove-Item a.txt", "Get-Item x | ForEach-Object { cd src }; rm a.txt"):
+        assert ("edit", UNRESOLVED, None) in lock_guard.calls(ps(cmd, project)), cmd
+    assert lock_guard.calls(ps("cd $d; cd {}; rm a.txt".format(project.as_posix()), project)) == [
+        ("edit", (project / "a.txt").resolve(), None)]  # an absolute cd makes it known again
+    assert lock_guard.calls(ps("Remove-Item a.txt; Set-Location sub", project)) == [
+        ("edit", (project / "a.txt").resolve(), None)]  # a write before the cd is in the working directory
+
+
+def test_a_cd_target_is_checked_against_locks_without_lease_or_claim(project, monkeypatch):
+    """F5: the folder an unclear write may land in is an area: its locks count, a lease or a board claim on it does not
+    (two sessions running `cd src; Set-Content $p x` held each other off for 900 s)."""
+    seen = []
+    monkeypatch.setattr(lock_guard, "lease_denial", lambda payload, path: seen.append(("lease", path)))
+    monkeypatch.setattr(lock_guard, "foreign_claim", lambda path, *a: seen.append(("claim", path)))
+    src = (project / "src").resolve()
+    assert ("area", src, None) in lock_guard.calls(ps("cd src; Set-Content $p x", project))
+    assert not denied(ps("cd src; Set-Content $p x", project))
+    assert seen == []
+    assert not denied(ps("Set-Content src/a.py x", project))  # negative control: a file written is leased and claimed
+    assert seen == [("claim", src / "a.py"), ("lease", src / "a.py")]
+    write_lock(project / "src", "LOCK.txt", **FOREIGN)
+    assert denied(ps("cd src; Set-Content $p x", project))

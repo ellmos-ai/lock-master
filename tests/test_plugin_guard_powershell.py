@@ -116,7 +116,7 @@ def test_the_sessions_own_lock_lets_it_through(project):
     "powershell -EncodedCommand AAAA", "pwsh -enc AAAA", "pwsh -e AAAA", "pwsh -c $x", "pwsh -c \"iex 1\"",
     "Start-Process notepad $f", "start notepad (Get-Item a)", "saps pwsh -ArgumentList '-c rm x'",
     "[IO.File]::WriteAllText($p, 'x')", "[System.IO.File]::Delete('a')", "[IO.Directory]::Move('a', 'b')",
-    "Set-Location sub; Set-Content a.txt x", "cd sub; Remove-Item a.txt", "Remove-Item a.txt; Set-Location sub",
+    "Set-Location sub; Set-Content a.txt x", "cd sub; Remove-Item a.txt", "Write-Output $(cd src); Remove-Item a.txt",
     "Remove-Item Microsoft.PowerShell.Core\\FileSystem::C:\\a", "function f { rm $args }; f x", "Write-Output x > <# c #> y", "Remove-Item 'unterminated",
 ])
 def test_what_cannot_be_read_is_denied_under_a_foreign_lock_on_the_working_directory(project, cmd):

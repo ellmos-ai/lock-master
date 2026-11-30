@@ -354,7 +354,16 @@ targets are literal; these it does not see, on purpose:
 - file writes in the `Bash` tool (only its pushes are checked), and a path that is not literal from a free working
   directory into a locked one (a variable, pipeline input);
 - a recursive write to a folder (`Remove-Item -Recurse`, `robocopy /MIR`, `git clean` of a folder) is checked against the
-  locks on that folder and above it, not against locks in its subfolders.
+  locks on that folder and above it, not against locks in its subfolders;
+- what a push publishes is read against the remote-tracking refs of this clone: `-f`/`--force`/`+` against a stale one
+  (what others pushed since the last fetch; fetch first or use `--force-with-lease`), a fetch refspec other than the
+  default, `--all`/`--branches` without force for the branches other than HEAD's, a branch whose tracking ref is gone,
+  and a refspec without colon that `push.default=upstream` maps to another branch.
+
+In PowerShell, relative paths follow each literal `cd` of the line's top level to an existing folder; after any other
+`cd` (a variable, `cd -`, one inside a block or `$(...)`) they are unclear, and the folders the literal `cd`s lead to
+are checked against locks too (no lease, no board claim). A script, `.`/`&` with a script path and `iex` may change the
+location, also inside `$(...)`: a push in such a line is denied, as an unresolved one.
 
 Install from the ellmos marketplace:
 

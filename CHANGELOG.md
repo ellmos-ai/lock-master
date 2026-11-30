@@ -7,6 +7,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: the location of a PowerShell line (T-20261129-107563884, F3-F5)
+
+- (F3) PowerShell runs `$(...)`, a script (`./mv.ps1`, `. ./mv.ps1`, `& ./mv.ps1`) and `iex`/`Invoke-Command` in the
+  same runspace, so a `cd` there moves a later push. Such a line now leaves the push unresolved (denied, as in Bash for
+  what it cannot resolve); before, `Write-Output $(iex 'cd X'); git push` was resolved to the working directory. A path
+  to a program (`& "C:\...\git.exe" push`) still resolves.
+- (F4) Relative paths of the writes follow each literal top-level `cd` to an existing folder. Before, any `cd` made them
+  unclear and only the cd target folder was checked: `cd C:/repo; Remove-Item system/hub/task.py` from a free folder
+  passed a lock on `system/`. After a `cd` that is not literal, `-`/`+`, a wildcard, a missing folder, or one inside a
+  block or `$(...)`, they stay unclear; a write before the first `cd` is in the working directory (a test that read it
+  as unclear now reads it exactly).
+- (F5) The folders the literal `cd`s lead to, checked when a write of the line is unclear, are areas: their locks count,
+  but neither a lease nor a team-board claim is taken or checked for them. Before, two sessions running
+  `cd src; Set-Content $p x` held each other off for the 900-s lease without any lock.
+
 ### Plugin guard: PowerShell write ways with a literal target (T-20261129-107563884, K2)
 
 - The PowerShell tool's writes were read only from `Set-Content`, `Remove-Item`, `Move-Item`, `Copy-Item`, `New-Item`,

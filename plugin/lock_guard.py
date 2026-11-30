@@ -685,6 +685,7 @@ CMD_DELETES = {"del", "erase", "rd", "rmdir"}  # cmd.exe's own, behind `cmd /c`
 CMD_RUN = re.compile(r"/[ckr]", re.IGNORECASE)  # cmd /c, /k, /r: the rest is a command line
 GIT_WRITES = {"checkout", "restore", "clean"}  # with paths: they overwrite or remove files of the work tree
 PS_OPAQUE = {"invoke-expression", "iex", "invoke-command", "icm"}  # run text or another session: nothing to read
+PS_SCRIPT = re.compile(r"\.psm?1$|[/\\](?!.*\.(?:exe|com|bat|cmd)$)[^/\\]*$", re.IGNORECASE)  # a script: it may cd
 PS_SHELLS = {"powershell", "pwsh"}
 PS_START = {"start-process", "saps", "start"}
 PS_VALUE_PARAMS = {"value", "encoding", "itemtype", "type", "filter", "include", "exclude", "stream", "width", "newname",
@@ -703,7 +704,9 @@ PS_HOT = re.compile(r"push|git|>|(?<![\w-])(?:" + "|".join(
 def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     """Make a PowerShell statement look like the bash one _check understands: no call operator or `$x =` in front, the
     directory commands are `cd`, the commands that only print or read are bash's data commands. A command that is a
-    variable or an expression (`& $exe ...`) makes the line odd: it could do anything, `cd` included."""
+    variable or an expression (`& $exe ...`), a script (`./mv.ps1`, also behind `.` or `&`) or text run as code
+    (`iex`) makes the line odd: it could do anything, `cd` included -- in the same runspace, also from inside `$(...)`
+    (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
         while words:
@@ -715,6 +718,8 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
             else:
                 break
             del words[:drop], literal[:drop], subs[:drop]
+        if words and literal[0] and (words[0].lower().removesuffix(".exe") in PS_OPAQUE or PS_SCRIPT.search(words[0])):
+            lexer.odd = True
         if words and literal[0] and not any(ch in words[0] for ch in "/\\"):
             name = words[0].lower().removesuffix(".exe")
             if name in PS_CD:
@@ -1072,16 +1077,16 @@ def _ps_nested(words: list[str], literal: list[bool], base: Path | None) -> list
     for i, word in enumerate(words[1:], 1):
         flag = word[1:].lower() if literal[i] and word[:1] == "-" else ""
         if flag and ("encodedcommand".startswith(flag) or "encodedarguments".startswith(flag)):
-            return [UNRESOLVED]
+            return [UNRESOLVED], []
         if flag and "command".startswith(flag):
             rest = words[i + 1:]
             if not rest or not all(literal[i + 1:]):
-                return [UNRESOLVED]
+                return [UNRESOLVED], []
             try:
                 return _ps_writes(_PsLexer(" ".join(rest)).script(), base)
             except (_Unsupported, RecursionError):
-                return [UNRESOLVED]
-    return []
+                return [UNRESOLVED], []
+    return [], []
 
 
 def _ps_statements(cmds: list[_Cmd]):
@@ -1092,59 +1097,85 @@ def _ps_statements(cmds: list[_Cmd]):
                 yield from _ps_statements(inner)
 
 
-def _ps_writes(cmds: list[_Cmd], cwd: Path | None) -> list:
-    """Files a PowerShell script writes, removes or moves, with UNRESOLVED where that cannot be said without running
-    it: a path that is no literal, a command that gets none, text that runs as code (Invoke-Expression, an encoded
-    command, Start-Process with arguments that are not plain), a .NET call that writes. Relative paths need the
-    working directory: after a `cd` anywhere in the script they are not certain -- UNRESOLVED, and the folders the
-    literal `cd`s lead to (in order, from cwd) count as written too."""
-    statements = list(_ps_statements(cmds))
-    cds = [c for c in statements if c.words[:1] == ["cd"]]
-    base = None if cds else cwd
-    out = []
-    for cmd in statements:
-        words, literal = cmd.words, cmd.literal
-        out += _ps_resolve([(t, lit) for (_, t), lit in zip(cmd.redirects, cmd.rlit) if t.lower() not in ("$null", "nul")], base)
-        if any(PS_DOTNET.search(w) for w in words):
-            out.append(UNRESOLVED)
-        if not words or not literal[0]:
-            continue
-        if _name(words[0]) in NATIVE_WRITES:  # also as a path: C:\Windows\System32\robocopy.exe
-            out += _native(_name(words[0]), list(zip(words[1:], literal[1:])), base)
-            continue
-        if any(ch in words[0] for ch in "/\\"):
-            continue
-        name = words[0].lower().removesuffix(".exe")
-        if name in PS_OPAQUE:
-            out.append(UNRESOLVED)
-        elif name in PS_SHELLS:
-            out += _ps_nested(words, literal, base)
-        elif name in PS_START:
-            if not all(literal[1:]) or any(PS_HOT.search(PS_NOISE.sub("", w)) for w in words[1:]):
-                out.append(UNRESOLVED)
-        elif name in PS_WRITES:
-            out += _ps_verb(name, words, literal, base)
-    here = cwd
-    for cd in cds if UNRESOLVED in out else ():  # `cd x; rm a.txt`: what is unclear lands in x
-        args = cd.words[1:]  # `cd x` or `Set-Location -Path x`
-        plain = all(cd.literal) and (len(args) == 1 or (len(args) == 2 and args[0][:1] == "-"))
-        here = _ps_path(args[-1], here) if plain and here else None
-        if not isinstance(here, Path):
+def _ps_cd(cmd: _Cmd, here: Path | None, existing: bool) -> Path | None:
+    """Where a literal `cd x` / `Set-Location -Path x` leads from `here`; None when that is not certain (no literal, `-`,
+    `+`, a wildcard, a provider path; with `existing`, a folder that is not there: then the cd fails or the folder is
+    made in the same line)."""
+    args = cmd.words[1:]
+    plain = all(cmd.literal) and (len(args) == 1 or (len(args) == 2 and args[0][:1] == "-"))
+    if not plain or args[-1] in ("-", "+") or any(ch in args[-1] for ch in "*?["):
+        return None
+    target = _ps_path(args[-1], here)
+    return target if isinstance(target, Path) and (target.is_dir() or not existing) else None
+
+
+def _ps_writes(cmds: list[_Cmd], cwd: Path | None) -> tuple[list, list]:
+    """(files, areas): the files a PowerShell script writes, removes or moves, with UNRESOLVED where that cannot be said
+    without running it: a path that is no literal, a command that gets none, text that runs as code (Invoke-Expression,
+    an encoded command, Start-Process with arguments that are not plain), a .NET call that writes. Relative paths
+    resolve against the location: cwd, moved by each literal `cd` of the script's top level to an existing folder (F4);
+    after any other `cd` (see _ps_cd, or one inside a block or `$(...)`: when it runs is not read) it is unknown and
+    they are UNRESOLVED. With an UNRESOLVED among the files, the areas are the folders the literal `cd`s lead to (in
+    order, from cwd): an unclear write may land there; they are checked against locks, without lease or claim (F5)."""
+    out, areas, here, statements = [], [], cwd, []
+    for top in cmds:
+        inner = list(_ps_statements([top]))
+        statements += inner
+        if any(c.words[:1] == ["cd"] for c in inner[1:]):
+            here = None
+        if top.words[:1] == ["cd"]:
+            here = _ps_cd(top, here, existing=True)
+        for cmd in inner:
+            nested, nested_areas = _ps_cmd_writes(cmd, here)
+            out += nested
+            areas += nested_areas
+    at = cwd
+    for cd in (c for c in statements if c.words[:1] == ["cd"]) if UNRESOLVED in out else ():  # `cd x; rm $f`
+        at = _ps_cd(cd, at, existing=False)
+        if at is None:
             break
-        out.append(here)
-    return out
+        areas.append(at)
+    return out, areas if UNRESOLVED in out else []
+
+
+def _ps_cmd_writes(cmd: _Cmd, base: Path | None) -> tuple[list, list]:
+    """(files, areas) of one statement (see _ps_writes), relative paths against `base` (None: not known)."""
+    words, literal = cmd.words, cmd.literal
+    out = _ps_resolve([(t, lit) for (_, t), lit in zip(cmd.redirects, cmd.rlit) if t.lower() not in ("$null", "nul")], base)
+    if any(PS_DOTNET.search(w) for w in words):
+        out.append(UNRESOLVED)
+    if not words or not literal[0]:
+        return out, []
+    if _name(words[0]) in NATIVE_WRITES:  # also as a path: C:\Windows\System32\robocopy.exe
+        return out + _native(_name(words[0]), list(zip(words[1:], literal[1:])), base), []
+    if any(ch in words[0] for ch in "/\\"):
+        return out, []
+    name = words[0].lower().removesuffix(".exe")
+    if name in PS_OPAQUE:
+        out.append(UNRESOLVED)
+    elif name in PS_SHELLS:
+        nested, areas = _ps_nested(words, literal, base)
+        return out + nested, areas
+    elif name in PS_START:
+        if not all(literal[1:]) or any(PS_HOT.search(PS_NOISE.sub("", w)) for w in words[1:]):
+            out.append(UNRESOLVED)
+    elif name in PS_WRITES:
+        out += _ps_verb(name, words, literal, base)
+    return out, []
 
 
 def _ps_calls(command: str, cwd: Path) -> list[tuple[str, Path, list[str] | None]]:
-    """`calls()` of a PowerShell command: its pushes (as in bash) and the files it writes (UNRESOLVED when unclear)."""
+    """`calls()` of a PowerShell command: its pushes (as in bash), the files it writes (UNRESOLVED when unclear) and,
+    as "area", the folders an unclear write may land in (_ps_writes)."""
     if not PS_HOT.search(PS_NOISE.sub("", command)):
         return []
     found = [("push", target, rest) for target, rest in _push_calls(command, cwd, _PsLexer)]
     try:
-        paths = _ps_writes(_PsLexer(command).script(), cwd)
+        paths, areas = _ps_writes(_PsLexer(command).script(), cwd)
     except (_Unsupported, RecursionError):
-        paths = [UNRESOLVED]
-    return found + [("edit", path, None) for path in dict.fromkeys(paths)]
+        paths, areas = [UNRESOLVED], []
+    return (found + [("edit", path, None) for path in dict.fromkeys(paths)]
+            + [("area", path, None) for path in dict.fromkeys(areas) if path not in paths])
 
 
 def decide(lock_path: Path, op: str, prefixes: list[str], host: str, session: Session | None = None) -> str:
@@ -1723,9 +1754,9 @@ def pretooluse(payload: dict) -> dict | None:
             top = lu.git_worktree_top_dir(path)
             if top is not None and top.resolve() != path.resolve():
                 locks = locks + lu.active_locks_for_path(top)
-        hits = blocking_locks(op, path, sess, locks)
+        hits = blocking_locks("edit" if op == "area" else op, path, sess, locks)
         if hits:
-            what = "push from" if op == "push" else "change"
+            what = {"push": "push from", "area": "PowerShell line, which may write in"}.get(op, "change")
             reason = (f"lock-master: a foreign active lock covers this {what} {path}. "
                       "Do not work around it; coordinate with the holder or the user. "
                       + " | ".join(describe(h) for h in hits))
