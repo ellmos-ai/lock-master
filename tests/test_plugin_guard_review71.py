@@ -259,7 +259,8 @@ def test_a_forced_matching_push_without_refspec_is_unknown(project, repos):
 
 
 def test_every_value_of_remote_push_counts(project, repos):
-    """B1: a `+` in any remote.*.push value forces, not only in the last one (a multi-valued key)."""
+    """B1: a `+` in any remote.*.push value forces, not only in the last one (a multi-valued key). F1: the values are
+    read like refspecs of the line, so the rewind of main shows in its tree diff."""
     clone, _ = repos
     old = locked_work_on_main(clone)
     git(clone, "branch", "-q", "old", old)
@@ -267,7 +268,7 @@ def test_every_value_of_remote_push_counts(project, repos):
     git(clone, "push", "-q", "origin", "feat")
     git(clone, "config", "--add", "remote.origin.push", "+refs/heads/old:refs/heads/main")
     git(clone, "config", "--add", "remote.origin.push", "refs/heads/feat:refs/heads/feat")
-    assert lock_guard.pushed_paths(clone, ["origin"]) is None
+    assert lock_guard.pushed_paths(clone, ["origin"]) == {TASK}
     write_lock(clone / "system", "LOCK.txt", **FOREIGN)
     assert denied(bash(f"git -C {clone.as_posix()} push", project))
     git(clone, "push", "-q")
@@ -315,12 +316,15 @@ def test_a_lease_push_to_a_new_branch_needs_no_walk(project, repos, monkeypatch)
     assert lock_guard.pushed_paths(clone, ["--force-with-lease", "origin", f"{docs}:refs/heads/fresh"]) is None
 
 
-@pytest.mark.xfail(strict=True, reason=f"F1: remote.*.push maps another branch than HEAD's; {FOLLOW_UP_73}")
 def test_a_remote_push_mapping_of_another_branch_is_seen(project, repos):
+    """F1: without refspec git pushes the remote.<r>.push refspecs, here feat onto main from a branch x."""
     clone, _ = repos
     feat = published_feature(clone)
     git(clone, "checkout", "-q", "-b", "x", "main")
+    git(clone, "config", "remote.origin.push", "refs/heads/x:refs/heads/x")
+    assert lock_guard.pushed_paths(clone, []) == set()  # negative control: x itself publishes nothing
     git(clone, "config", "remote.origin.push", "refs/heads/feat:refs/heads/main")
+    assert lock_guard.pushed_paths(clone, []) == {TASK}
     write_lock(clone / "system", "LOCK.txt", **FOREIGN)
     guard = denied(bash(f"git -C {clone.as_posix()} push", project))
     git(clone, "push", "-q")
@@ -328,13 +332,15 @@ def test_a_remote_push_mapping_of_another_branch_is_seen(project, repos):
     assert guard
 
 
-@pytest.mark.xfail(strict=True, reason=f"F2: push.autoSetupRemote pushes where HEAD@{{push}} has no ref; {FOLLOW_UP_73}")
 def test_a_push_by_auto_setup_remote_is_seen(project, repos):
+    """F2: without upstream HEAD@{push} has no ref; push.autoSetupRemote pushes to the same-named branch."""
     clone, _ = repos
     feat = published_feature(clone)
     git(clone, "checkout", "-q", "main")  # the fixture pushed main without -u: no upstream
     git(clone, "merge", "-q", "--ff-only", "feat")
     git(clone, "config", "push.autoSetupRemote", "true")
+    assert lock_guard.pushed_paths(clone, []) == {TASK}
+    assert lock_guard.pushed_paths(clone, ["-f"]) is None  # forced without upstream: the walk decides, as before
     write_lock(clone / "system", "LOCK.txt", **FOREIGN)
     guard = denied(bash(f"git -C {clone.as_posix()} push", project))
     git(clone, "push", "-q")

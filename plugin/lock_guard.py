@@ -1502,14 +1502,16 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
     """The repository-relative paths (posix, as git spells them) the commits of one push would publish, or None when
     that cannot be said and the caller must assume everything. Only the plain forms are modelled: one configured remote
     (named, or left out), refspecs that name a commit, `--tags`/`--all`/`--branches` (every tag or branch: more tips),
-    no option beyond PUSH_FLAGS; without refspec the HEAD branch when push.default says so, else every branch and tag.
+    no option beyond PUSH_FLAGS; without refspec the `remote.<remote>.push` refspecs, read like refspecs of the line
+    (F1), and without those the HEAD branch when push.default says so, else every branch and tag.
     The paths are what the new commits change -- those no remote-tracking branch has yet (merges against each parent,
     renames as both sides) -- and, per target branch with a remote-tracking ref, what its tree changes from that ref to
     the pushed tip (T-20261129-107563884): a fast-forward to commits another branch already published (L5) or a forced
     rewind (L6) brings no new commit, only a new tree. A target without such a ref is a new branch or a tag: a plain push
     only creates those (git refuses to move an existing tag, and a branch only forward), so the new commits say it all;
     a forced one may overwrite what this clone does not know, so None, also for a forced --tags/--all and a forced push
-    without refspec that pushes more than the HEAD branch (push.default=matching, remote.*.push). A bare
+    without refspec that pushes more than the HEAD branch (push.default=matching). Without upstream, `HEAD@{push}` falls
+    back to the same-named remote-tracking ref unless forced (F2: push.autoSetupRemote, push.default=current). A bare
     --force-with-lease (no value, no -f/--force/`+`) is not forced for a refspec's target: git moves it only from the
     value of its remote-tracking ref, and one without such a ref only when the remote has none -- as long as the
     default fetch refspec maps the targets and no remote.*.push or push.default=upstream remaps them. A refspec
@@ -1540,7 +1542,11 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
         fetch = [v.lstrip("+") for k, v in pairs if k == f"remote.{remote}.fetch".lower()]
         lease = fetch == [f"refs/heads/*:refs/remotes/{remote}/*"] and not any(
             k.endswith(".push") or (k == "push.default" and v in ("upstream", "tracking")) for k, v in keys)
-    for spec in words[1:]:
+    if not words[1:] and any(k.endswith(".mirror") and v in ("true", "yes", "on", "1", "") for k, v in keys):
+        return None
+    specs = words[1:] or ([] if sets else [v for k, v in pairs if k == f"remote.{remote}.push".lower()])  # F1: git
+    # pushes these when the line names no refspec (and no --tags/--all): read them like refspecs of the line
+    for spec in specs:
         source, _, dst = spec.lstrip("+").partition(":")
         if not source:  # `:branch` deletes it: no commit, but the locked work on it may go
             return None
@@ -1550,9 +1556,7 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
             return None
         tips.append(sha.strip())
         targets.append((dst or source, sha.strip(), spec.startswith("+") or (forced and not lease)))
-    if not words[1:]:  # with --tags/--all as well: what git adds of its own is assumed (more tips, never fewer)
-        if any(k.endswith(".mirror") and v in ("true", "yes", "on", "1", "") for k, v in keys):
-            return None
+    if not specs:  # with --tags/--all as well: what git adds of its own is assumed (more tips, never fewer)
         plus = any(k.endswith(".push") and v.startswith("+") for k, v in keys)
         forced = forced or plus
         tips = ["HEAD"] if all(k == "push.default" and v in ("simple", "current", "upstream", "tracking")
@@ -1571,6 +1575,8 @@ def pushed_paths(top: Path, rest: list[str] | None, until: float | None = None) 
     paths = set(names.split("\0"))
     for dst, tip, force in targets:
         base = _remote_tracking(top, remote, dst, until)
+        if base == "" and dst == "HEAD@{push}" and not force:  # F2: no upstream, yet push.autoSetupRemote (or
+            base = _remote_tracking(top, remote, "HEAD", until)  # push.default=current) pushes to the same name
         if base is None or (not base and force):
             return None  # git did not answer, or a forced push overwrites a value this clone does not know
         if base:

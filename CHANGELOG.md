@@ -23,6 +23,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `New-Object IO.StreamWriter`), obfuscated commands (`cmd /c g^it pu^sh`), and locks in subfolders of a folder written
   recursively. Strict xfail tests keep them visible.
 
+### Plugin guard: push targets from the configuration (T-20261129-107563884, F1/F2)
+
+- (F1) A push without refspec (and without `--tags`/`--all`) pushes the `remote.<remote>.push` refspecs when there are
+  some; they are now read like refspecs of the line, each with its tree diff. Before, `remote.origin.push =
+  refs/heads/feat:refs/heads/main` and `git push` from another branch passed a foreign lock (L5). A `+` in a value
+  forces that refspec only; the rewind it makes is read from the diff, so `git push` with `+refs/heads/old:refs/heads/main`
+  now names the paths instead of leaving them unknown.
+- (F2) Without upstream `HEAD@{push}` has no ref, yet `push.autoSetupRemote` (or `push.default=current`) pushes to the
+  same-named branch: unless forced, the same-named remote-tracking ref is the diff base. Before, such a fast-forward of
+  `main` to published commits passed L5.
+- Limit (5) below is fixed by this; limits (1)-(4) and (6) stay (strict xfails).
+
 ### Plugin guard: tree diff per target ref (T-20261129-107563884, L5/L6)
 
 - What a push publishes was read only from its new commits (`git log ... --not --remotes`). A push without a new commit
