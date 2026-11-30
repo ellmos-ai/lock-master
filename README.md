@@ -348,7 +348,9 @@ This repository is also a Claude Code plugin. It makes Claude respect the locks 
 targets are literal; these it does not see, on purpose:
 
 - writes from code it does not run: `python -c "open(...)"`, `node -e`, `New-Object IO.StreamWriter` and other .NET
-  objects (only `[IO.File]::` and `[IO.Directory]::` calls count), a script file -- reading code is no guard's job;
+  objects (only `[IO.File]::` and `[IO.Directory]::` calls count), a script file -- reading code is no guard's job.
+  The same holds for a push: one in a script file the line runs, by name or through standard input (`bash x.sh`,
+  `cat x.sh | sh`, `Get-Content x.ps1 | pwsh -`), is not seen, only a push named in the line itself;
 - obfuscated commands: `cmd /c g^it pu^sh`, `cmd /c d^el x` (cmd.exe removes `^`, the letters never appear in the text),
   a push spelled without its letters (a variable, a git alias, a script);
 - file writes in the `Bash` tool (only its pushes are checked), and a path that is not literal from a free working
