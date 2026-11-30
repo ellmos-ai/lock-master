@@ -7,6 +7,35 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
+
+- A line that defines a function or an alias no longer counts any text in it as data: `sort() { sh; }; echo "git push
+  ..." | sort`, `function cut { sh; }`, `grep() { sh; }`, `echo() { sh -c "$1"; }`, PowerShell `function`/`filter`,
+  `Set-Alias`/`sal`, `New-Alias`/`nal` and the `function:`/`alias:` drives (`${function:Sort-Object} = {...}`). The
+  definition may give the data command, the filter or the program given prose another meaning, so a push named in the
+  line is unresolved (`grep()` and `function Select-Object` were open on main too). Tests:
+  `tests/test_plugin_guard_t200.py`.
+- PowerShell: output kept in a variable counts as written to a file -- `$v = Write-Output "..."`, `-OutVariable`/`-ov`
+  and its kin (`-PipelineVariable`, `-ErrorVariable` ..., also abbreviated or behind a splat): then nothing else in the
+  line may run anything (`$v = ...; Set-Content x.ps1 $v; ./x.ps1`, `-ov v; & ([scriptblock]::Create($v))`,
+  `pwsh -c $v`). A variable alone prints its value: `$r = agy -p "..."; $r | Select-Object -Last 5` stays free.
+- `iex`/`Invoke-Expression`, `icm`/`Invoke-Command`, bash `eval` and `Start-Transcript` in a line that names a push
+  leave it unresolved: they run text from where the accounting cannot follow it (a variable, `$MyInvocation.Line`, a
+  definition behind `eval '...'`, a transcript file).
+- A data command whose output goes into a file or a variable need not be inert itself, only the rest of the line, as
+  for a program given prose: `gh pr comment --body "... git push ..." > log.txt` and `git log --grep=push > x.txt`
+  were denied, now pass; `... > x.sh; sh x.sh` stays denied.
+- `RUNNERS`: `gtar` (GNU tar under Homebrew), `man` (`-P`/`--pager` runs in a shell), `sg`, `New-Object`
+  (`Diagnostics.ProcessStartInfo git, "..."`), `New-ScheduledTaskAction`, `Register-ScheduledTask` (`-Xml`),
+  `Set-ScheduledTask`, `Start-ScheduledTask`; `RUN_FLAGS`: `--sh-exec`, `--lua-exec` (`ncat`).
+- `$PSDefaultParameterValues` in a line counts as a definition: it adds parameters to every command, so
+  `['*:OutVariable'] = 'v'` kept the output of `Write-Output "..."` without the capture rule seeing it (found while
+  fixing the above).
+- False alarm fixed: `agy.exe -p "... git push ..." 2>&1 | Tee-Object -FilePath probe.log` was denied (as on main).
+  `Tee-Object` is now read as its alias `tee` already was: a data command that writes a file or a variable, so the
+  rest of the line must run nothing (`| Tee-Object x.ps1; ./x.ps1` and `| Tee-Object -Variable v; iex "$v"` stay
+  denied); the file it writes is still checked as an edit.
+
 ### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
 
 - The second-instance review of PR #74 found 20 of 30 probes passing that main denied. Fixed, each one a regression

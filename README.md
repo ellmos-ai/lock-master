@@ -360,9 +360,14 @@ targets are literal; these it does not see, on purpose:
   default, `--all`/`--branches` without force for the branches other than HEAD's, a branch whose tracking ref is gone,
   and a refspec without colon that `push.default=upstream` maps to another branch;
 - a program that runs the text it is given but is not on the guard's list of runners (`RUNNERS` in
-  `plugin/lock_guard.py`: shells, wrappers such as `nohup`/`sudo`/`xargs`/`ssh`, interpreters, `make`/`npm`, `tar`,
-  `ex`/`ed`, `sqlite3`, `wmic`, `Add-Type`, the keywords `for`/`select`/`foreach`, builtins such as `alias`/`trap`):
+  `plugin/lock_guard.py`: shells, wrappers such as `nohup`/`sudo`/`sg`/`xargs`/`ssh`, interpreters, `make`/`npm`,
+  `tar`/`gtar`, `man`, `ex`/`ed`, `sqlite3`, `wmic`, `Add-Type`, `New-Object`, the ScheduledTask cmdlets, the keywords
+  `for`/`select`/`foreach`, builtins such as `alias`/`trap`; options such as `--sh-exec`):
   text naming a push in its arguments reads as data;
+- a function or alias the line does not define itself -- from a sourced file, an imported module or the shell profile
+  (a definition in the line itself makes no text in it data);
+- text kept somewhere other than a file, a variable or a transcript (the registry, an environment variable set through
+  .NET) and run by a program other than `iex`/`Invoke-Command`/`eval`;
 - writes that are no edits to the guard: `cmd /c` with `copy`, `move` or a redirect (`cmd /c "echo x > f"`; only
   `del`/`erase`/`rd` count), `git checkout <path>` and `git checkout HEAD~1 <path>` without `--`, `git reset --hard`,
   `git stash`, and a branch switch (`git checkout main`, `git switch`), which rewrites the work tree.
@@ -373,8 +378,10 @@ bare or by a path to an `.exe`, with no runner, `-c`/`-e`/`--command`-style opti
 `--exec="..."`, `-c"..."`) or script in front of it and no PowerShell block that runs code; every later pipeline stage
 must be a data command or a pure filter (`head`, `tail`, `wc`, `cut`, `sort` without `-o`/`--compress-program`, `uniq`
 without file arguments, `Out-String`, `Select-Object`, `Sort-Object`, `Measure-Object`) with no `$(...)` or block that
-runs code; and when the program's output goes into a file, nothing else in the line may run one. Otherwise, as
-before, the line is not understood and a push in it is unresolved (`bash -c "git push"`, `eval "..."`,
+runs code; when the output goes into a file or a variable (`> log.txt`, `| tee log.txt`, `| Tee-Object log.txt`,
+`$r = ...`, `-OutVariable`), nothing else in the line may run anything; and the line defines no function or alias
+(`sort() { sh; }`, `function Sort-Object {...}`, `Set-Alias`, `$PSDefaultParameterValues`) and has no
+`iex`/`Invoke-Command`/`eval`/`Start-Transcript`. Otherwise, as before, the line is not understood and a push in it is unresolved (`bash -c "git push"`, `eval "..."`,
 `nohup sh -c "..."`, `./run.sh "git push"`, `npm run push`, `agy -p "..." | sh`, `... | dd of=x.sh; sh x.sh`,
 `... | Out-File x.ps1; ./x.ps1`).
 
