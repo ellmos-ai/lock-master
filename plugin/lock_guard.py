@@ -119,7 +119,10 @@ DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal
             "hash", "trap", "source", ".", "enable", "set-item", "si", "import-alias", "ipal", "new-module", "nmo",
             "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv", "new-psdrive", "ndr", "mount"}
 PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
-                        r"|\$ExecutionContext|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias: ` is prose
+                        r"|\$ExecutionContext", re.IGNORECASE)  # searched in a word; `alias: ` is prose
+# A type name may have blanks inside its brackets (`[ scriptblock ]::Create`, `[ IO.File ]::Delete`): searched in the
+# statement's words joined by a blank
+PS_SCRIPTBLOCK = re.compile(r"scriptblock\s*\]", re.IGNORECASE)
 PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
@@ -883,7 +886,8 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
         # before `$function:x =` is dropped; a word with a blank is prose (`--body "alias: ..."`), no drive or variable
-        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)
+        lexer.voids = (lexer.voids or any(PS_DEFINED.search(w) for w in words)
+                       or bool(PS_SCRIPTBLOCK.search(" ".join(words))))
         called = False
         while words:
             if literal[0] and words[0] in ("&", "."):
@@ -1329,7 +1333,7 @@ def _ps_cmd_writes(cmd: _Cmd, base: Path | None) -> tuple[list, list]:
     """(files, areas) of one statement (see _ps_writes), relative paths against `base` (None: not known)."""
     words, literal = cmd.words, cmd.literal
     out = _ps_resolve([(t, lit) for (_, t), lit in zip(cmd.redirects, cmd.rlit) if t.lower() not in ("$null", "nul")], base)
-    if any(PS_DOTNET.search(w) for w in words):
+    if PS_DOTNET.search(" ".join(words)):  # `[ IO.File ]::` is three words
         out.append(UNRESOLVED)
     if not words or not literal[0]:
         return out, []

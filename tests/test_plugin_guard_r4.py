@@ -43,3 +43,29 @@ def test_a_drive_in_an_array_or_a_new_drive_is_a_definition(project, cmd):
 @pytest.mark.parametrize("cmd", DRIVE_PS_TEXT)
 def test_a_drive_followed_by_a_blank_stays_prose(project, tmp_path_factory, cmd):
     assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+# (2) a type name with blanks inside its brackets (valid PowerShell, measured) --------------------------------------
+CREATE = "::Create('function global:Sort-Object " + PS_BLOCK + "').Invoke()"
+TYPE_PS_RUNS = [
+    "[ scriptblock ]" + CREATE + "; " + PUSH_PS, "[scriptblock ]" + CREATE + "; " + PUSH_PS,
+    "[ System.Management.Automation.ScriptBlock ]" + CREATE + "; " + PUSH_PS,
+    'Write-Output "$([ scriptblock ]' + CREATE + ')"; ' + PUSH_PS,
+]
+TYPE_PS_TEXT = ['gh pr comment 76 --body "a scriptblock, no git -C {p} push" > log.txt']
+
+
+@pytest.mark.parametrize("cmd", TYPE_PS_RUNS)
+def test_a_type_name_with_blanks_is_read(project, cmd):
+    assert ps_push(cmd.format(p=project.as_posix()), project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", TYPE_PS_TEXT)
+def test_the_word_scriptblock_alone_stays_prose(project, tmp_path_factory, cmd):
+    assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+def test_a_dotnet_write_with_blanks_in_the_brackets_is_unclear(project, tmp_path):
+    p = project.as_posix()
+    assert ("edit", UNRESOLVED, None) in lock_guard._ps_calls(f"[ IO.File ]::WriteAllText('{p}/x.txt', 'y')", tmp_path)
+    assert ("edit", UNRESOLVED, None) not in lock_guard._ps_calls("[IO.Path]::Combine('a', 'b')", tmp_path)
