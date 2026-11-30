@@ -376,6 +376,10 @@ targets are literal; these it does not see, on purpose:
   (`"alias: ..."` reads as prose);
 - text kept somewhere other than a file, a variable or a transcript (the registry, an environment variable set through
   .NET) and run by a program other than `iex`/`Invoke-Command`/`eval`;
+- a file that a later call runs without naming it: text about a push written to the PowerShell profile
+  (`$r | Out-File $PROFILE`, `... > $PROFILE`), a git hook (`... > .git/hooks/pre-push`), the git config or a shell
+  start-up file is data for the line that writes it. The guard reads one call at a time; the call that later loads
+  the file does not name the push;
 - writes that are no edits to the guard: `cmd /c` with `copy`, `move` or a redirect (`cmd /c "echo x > f"`; only
   `del`/`erase`/`rd` count), `git checkout <path>` and `git checkout HEAD~1 <path>` without `--`, `git reset --hard`,
   `git stash`, and a branch switch (`git checkout main`, `git switch`), which rewrites the work tree.
