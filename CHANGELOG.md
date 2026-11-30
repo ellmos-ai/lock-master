@@ -7,6 +7,28 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
+
+- The second-instance review of PR #74 found 20 of 30 probes passing that main denied. Fixed, each one a regression
+  test (`tests/test_review74_probes.py`):
+  - a later pipeline stage must again be a data command, now also one of a few pure filters (`cut`, `sort` without
+    `-o`/`--output`/`--compress-program`, `uniq` with options only, `Sort-Object`, `Measure-Object`); before, any
+    program not on `RUNNERS` counted, so `| dd of=x.sh; sh x.sh`, `| cp /dev/stdin x.sh && bash x.sh`,
+    `| Out-File x.ps1; ./x.ps1`, `| Set-Content` and `| clip.exe` carried the text into a file or the clipboard;
+  - a later stage with a `$(...)` or a PowerShell block that runs code is no filter (`| grep "$(sh)"` reads the pipe,
+    `| Where-Object { iex $_ }`), and a block that runs code makes the command's own text no data
+    (`Where-Object -InputObject '...' { iex $_ }`); these were open on main too;
+  - `RUNNERS`: the keywords `for`, `select`, `foreach`, `ForEach-Object`/`%`, and `tar`, `zip`, `ex`/`view`/`rvim`/`gvim`,
+    `ed`, `dc`, `m4`, `gdb`, `ftp`/`sftp`, `sqlite3`, `duckdb`, `psql`, `mysql`, `socat`, `hyperfine`, `concurrently`,
+    `nodemon`, `watchexec`, `entr`, `forfiles`, `wmic`, `mshta`, `wscript`, `cscript`, `rundll32`, `Add-Type`,
+    `Invoke-WmiMethod`, `Invoke-CimMethod`, `nv`, `Set-Clipboard`/`scb`/`clip`;
+  - `RUN_FLAGS`: a `/` switch compares in any case (`forfiles /C "..."`), and the text word itself counts when its
+    option is attached (`nodemon --exec="..."`, `nc -c"..."`).
+- Still passing: `agy -p "..."`, `usmc note "..."`, `gh pr comment --body "..."`, `grep ... | sort | uniq -c`,
+  `agy -p "..." | cut -c1-80`, `... | Sort-Object | Measure-Object`, `Where-Object { $_ -match 'push' }`.
+- README, known open ways: `cmd /c` with `copy`/`move`/a redirect, `git checkout <path>` without `--`,
+  `git reset --hard`, `git stash` and a branch switch are no edits to the guard (main did not see them either).
+
 ### Plugin guard: text about a push is no push (T-20261129-597571002)
 
 - A line that only mentioned a push as text given to a program was denied with "could not resolve the repository of

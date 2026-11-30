@@ -97,7 +97,12 @@ OPERATORS = sorted(("&&", "||", ";;&", ";;", ";&", "|&", "<<<", "<<-", "<<", ">>
 REDIRECTS = {"<", ">", ">>", ">|", "<>", "<&", ">&", "&>", "&>>", "<<", "<<-", "<<<"}
 FILE_WRITES = {">", ">>", ">|", "<>", "&>", "&>>"}  # and `>&` followed by a file name
 SEPARATORS = {";", "\n", "&&", "|", "|&"}  # ||, &, ;;, ( and ) leave a found push unresolved
-DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tee"}  # run nothing they read
+DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "tee", "cut"}  # run nothing
+# they read
+# A later pipeline stage must only pass on what it reads (review #74): a data command or one of these filters. Not on
+# the list: anything with a file target or a program option. `sort` counts without -o/--output/--compress-program,
+# `uniq` without an input or output file (_filters).
+PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -115,9 +120,16 @@ RUNNERS = {
     # builtins that keep the text for later: `printf -v c '...'; $c`, `alias p='...'; p`, `trap '...' EXIT`
     "printf", "alias", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "let",
     "set", "trap", "function", "bind", "fc", "hash", "complete", "coproc", "set-alias", "new-alias", "set-variable",
-    "new-variable", "sv", "set-item", "si"}
+    "new-variable", "sv", "nv", "set-item", "si", "set-clipboard", "scb", "clip",
+    # keywords that run their word list (`for x in "..."; do $x; done`), tools that run an argument or their input
+    # (review #74): `tar --checkpoint-action=exec=`, `ex +"!..."`, `sqlite3 ".shell ..."`, `echo '!...' | ed`
+    "for", "select", "foreach", "foreach-object", "%", "tar", "zip", "ex", "view", "rvim", "rview", "gvim", "vimdiff",
+    "ed", "dc", "m4", "gdb", "lldb", "ftp", "sftp", "sqlite3", "duckdb", "psql", "mysql", "socat", "hyperfine",
+    "concurrently", "nodemon", "watchexec", "entr", "forfiles", "wmic", "mshta", "wscript", "cscript", "rundll32",
+    "add-type", "invoke-wmimethod", "invoke-cimmethod"}
 RUN_FLAGS = {"-c", "-e", "--command", "--eval", "--exec", "--execute", "-exec", "-execdir", "-ok", "-okdir", "-ex",
-             "-command", "/c", "/k", "/r", "--shell"}  # an option whose value is run (`flock f -c "..."`); longer: any case
+             "-command", "/c", "/k", "/r", "--shell"}  # an option whose value is run (`flock f -c "..."`); a `/` switch
+# and a longer one in any case (Windows switches ignore case: `forfiles /C`), `-c`/`-e` as written (`-C dir`, `-E`)
 SCRIPT_FILE = re.compile(r"\.(?:sh|bash|zsh|ksh|fish|ps1|psm1|py|pyw|js|mjs|cjs|ts|pl|rb|php|lua|bat|cmd|vbs|wsf|jar)$",
                          re.IGNORECASE)  # a command word naming a script: it may run its arguments
 GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash", "status", "switch", "tag",
@@ -561,9 +573,39 @@ def _runs(cmd: _Cmd, kind: tuple, upto: int | None = None) -> bool:
     if not word or name in RUNNERS or SCRIPT_FILE.search(word) or (
             any(ch in word for ch in "/\\") and not re.search(r"\.(?:exe|com)$", word, re.IGNORECASE)):
         return True
-    return any(lit and (_name(w) in RUNNERS or (f := w.split("=", 1)[0]) in RUN_FLAGS
-                        or (len(f) > 2 and f.lower() in RUN_FLAGS))
+    return any(lit and (_name(w) in RUNNERS or _run_flag(w))
                for w, lit in zip(cmd.words[h + 1:upto], cmd.literal[h + 1:upto]))
+
+
+def _run_flag(word: str, attached: bool = False) -> bool:
+    """Is the word an option whose value is run (`--exec=...` too)? With `attached`, the word may be the value itself
+    behind a short option (`-c"..."`, `/C"..."`)."""
+    return any(f in RUN_FLAGS or ((len(f) > 2 or f[:1] == "/") and f.lower() in RUN_FLAGS)
+               for f in [word.split("=", 1)[0]] + [word[:2]] * attached)
+
+
+def _blocks(cmd: _Cmd, mark: str = "") -> bool:
+    """Does a word of the command (with `mark`: one with a PowerShell block, "{...}") hold a `$(...)` or block that
+    runs more than data commands and cd? A block may run the text the command hands it (`Where-Object -InputObject
+    '...' { iex $_ }`); in a later pipeline stage a `$(...)` reads the pipe too (`echo '...' | grep "$(sh)"`)."""
+    return any(mark in w and not all(map(_inert, s)) for w, s in zip(cmd.words, cmd.subs))
+
+
+def _filters(cmd: _Cmd, kind: tuple) -> bool:
+    """Does a later pipeline stage only pass on what it reads? A data command or a PURE_FILTERS program named bare,
+    without a `$(...)` or block that runs code; `sort` without -o/--output/--compress-program, `uniq` with options only
+    (its positionals are an input and an output file)."""
+    h, name, _sub, _chain, what = kind
+    if _blocks(cmd):
+        return False
+    if what == "data":
+        return True
+    rest = cmd.words[h + 1:]
+    return (what == "other" and name in PURE_FILTERS and not any(ch in cmd.words[h] for ch in "/\\")
+            and all(cmd.literal[h + 1:])
+            and (name != "sort" or not any(w.startswith(("--o", "--c")) or (w[:1] == "-" and w[1:2] != "-" and "o" in w)
+                                           for w in rest))
+            and (name != "uniq" or all(w.startswith("-") for w in rest)))
 
 
 def _inert(cmds: list[_Cmd]) -> bool:
@@ -615,14 +657,16 @@ def _check(cmds: list[_Cmd], cwd: Path, top: bool, f: dict) -> None:
                 continue
             if kind not in ("empty", "cd") and not (kind == "data" and (name != "git" or cmd.words[sub] in GIT_READ)):
                 f["moves"] = True  # the line can change HEAD, a branch or the config before the push runs
-            quiet = not any(map(_runs, pipe[k + 1:], kinds[k + 1:]))  # no later stage runs the output
+            # every later stage only passes the output on (review #74: `| dd of=x.sh; sh x.sh`, `| Out-File x.ps1`)
+            quiet = all(map(_filters, pipe[k + 1:], kinds[k + 1:])) and not _blocks(cmd, "{...}")
             safe = kind == "data" and quiet
             bad = prosed = False
             for i, (word, subs) in enumerate(zip(cmd.words, cmd.subs)):
                 for inner in subs:
                     _check(inner, here, False, f)  # a push inside, also one with a run-time subcommand
                     bad = bad or (not (safe and i > h) and _tree_mentions(inner))
-                prose = kind == "other" and quiet and any(c.isspace() for c in word) and not _runs(cmd, kinds[k], i)
+                prose = (kind == "other" and quiet and any(c.isspace() for c in word)
+                         and not (_runs(cmd, kinds[k], i) or _run_flag(word, True)))  # `nc --exec="..."`, `nc -c"..."`
                 bad = bad or (_mentions(word) and not (i > h and (safe or kind == "cd" or prose)))  # prose: words with
                 # a blank, given to a program that runs none (`agy -p "... git push ..."`); one word may be a script
                 # or a target the program runs (`npm run push`, `make push`)
