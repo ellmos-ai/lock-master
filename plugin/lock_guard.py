@@ -105,10 +105,11 @@ DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tai
 PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 # A line that defines a function or an alias may give any command another meaning (`sort() { sh; }; ... | sort`,
 # `function Select-Object { $input | iex }`): then no text naming a push in it is data (_voids). Also bash's `name ()`
-# (_Lexer.script) and PowerShell's function: and alias: drives (`${function:sort} = {...}`, `Set-Item function:x`).
+# (_Lexer.script) and PowerShell's function: and alias: drives (`${function:sort} = {...}`, `Set-Item function:x`), and
+# $PSDefaultParameterValues, which adds parameters to every command (`['*:OutVariable'] = 'v'`, see _Cmd.captures).
 # Not seen: functions from a sourced file, an imported module or the profile (README, known open ways).
 DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal"}
-PS_DEFINED = re.compile(r"\$?\{?(?:function|alias):", re.IGNORECASE)
+PS_DEFINED = re.compile(r"^\$?\{?(?:function|alias):|PSDefaultParameterValues", re.IGNORECASE)  # searched in a word
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -842,7 +843,7 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
-        lexer.voids = lexer.voids or any(PS_DEFINED.match(w) for w in words)  # before `$function:x =` is dropped
+        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)  # before `$function:x =` is dropped
         called = False
         while words:
             if literal[0] and words[0] in ("&", "."):

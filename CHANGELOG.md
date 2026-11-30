@@ -28,6 +28,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - `RUNNERS`: `gtar` (GNU tar under Homebrew), `man` (`-P`/`--pager` runs in a shell), `sg`, `New-Object`
   (`Diagnostics.ProcessStartInfo git, "..."`), `New-ScheduledTaskAction`, `Register-ScheduledTask` (`-Xml`),
   `Set-ScheduledTask`, `Start-ScheduledTask`; `RUN_FLAGS`: `--sh-exec`, `--lua-exec` (`ncat`).
+- `$PSDefaultParameterValues` in a line counts as a definition: it adds parameters to every command, so
+  `['*:OutVariable'] = 'v'` kept the output of `Write-Output "..."` without the capture rule seeing it (found while
+  fixing the above).
 
 ### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
 

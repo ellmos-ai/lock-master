@@ -45,6 +45,13 @@ DEFINE_PS_RUNS = [
     'New-Alias -Name Select-Object -Value iex; Write-Output "git -C {p} push origin main" | Select-Object',
     '${{function:Sort-Object}} = {{ $input | iex }}; Write-Output "git -C {p} push origin main" | Sort-Object',
     'Set-Item function:Sort-Object {{ $input | iex }}; Write-Output "git -C {p} push origin main" | Sort-Object',
+    # $PSDefaultParameterValues adds -OutVariable to every command, unseen by the capture rule of (2)
+    "$PSDefaultParameterValues['*:OutVariable'] = 'v'; Write-Output 'git -C {p} push origin main'; "
+    "Set-Content x.ps1 $v; ./x.ps1",
+    "$PSDefaultParameterValues = @{{'*:OutVariable'='v'}}; Write-Output 'git -C {p} push origin main'; "
+    "Set-Content x.ps1 $v; ./x.ps1",
+    "$global:PSDefaultParameterValues.Add('Write-Output:OutVariable','v'); "
+    "Write-Output 'git -C {p} push origin main'; Set-Content x.ps1 $v; ./x.ps1",
 ]
 DEFINE_TEXT = [  # a definition in a line that names no push changes nothing (git is split, push is not mentioned)
     'sort() { command sort -r; }; git log --oneline | sort', 'function Get-X { git status }; Get-X',
