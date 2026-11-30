@@ -7,6 +7,33 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: follow-ups of review #75 (T-20261130-482508340)
+
+- Tests: the PowerShell writer cases of `tests/test_plugin_guard_t200.py` (5) check the push verdict itself, not a
+  denial: in a linked work tree the main clone's root lock denied them through the edit rule as well. The agy case is
+  the real gap of a12cc8c, `agy -p "do not push" $(sh x.sh) > o.txt` (prose; `"push"` alone was denied there already).
+- False alarms of #75 fixed (free on main before it): a value kept in `$r` that is only read, compared or counted.
+  PowerShell's `Out-File` counts as inert in the rest of the line (it writes the file system only, no `function:` or
+  `alias:` drive as `Set-Content` may), `if (...) {...} else {...}` reads as a data command whose condition and blocks
+  are checked as scripts, and `$r.Count` reads as `$r` alone: `$r = agy ...; $r | Out-File agy.log`,
+  `if ($LASTEXITCODE -ne 0) {...}` and `$r.Count` pass. `pwsh -c $r`, `iex $r`, `Set-Content x.ps1 $r; ./x.ps1`,
+  `$r | Out-File x.ps1; ./x.ps1` and `$r.Invoke()` stay unresolved. Tests: `tests/test_plugin_guard_r3.py`.
+- More ways to give a command another meaning void the data accounting of a line that names a push (free on main):
+  `builtin`/`command` are looked through (`builtin alias`, `command -p eval`), bash `hash`, `trap`, `source`/`.`,
+  `enable` and an assignment to `PATH` (`PATH=.:$PATH` with a script named `sort`), PowerShell `Set-Item`,
+  `Import-Alias`, `New-Module`, `Import-Module`, `Import-PSSession`, `Get-Variable`, `$ExecutionContext`,
+  `[scriptblock]`, the drives provider-qualified (`Microsoft.PowerShell.Core\Alias::x`) and `variable:`, dot-sourcing
+  and `&` of a variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). The README claimed that any definition in
+  the line makes no text in it data; it now names what is read and what stays open (a provider path built at run time,
+  a function a script run in the line defines globally, a `PATH` that already holds `.`). A drive named in a word with
+  a blank is prose: `gh pr comment --body "alias: ... git push ..."` was denied on main and passes.
+- False alarm fixed (on main too): a pure filter after a writer, `grep -rn "git push" ... > hits.txt; sort hits.txt`.
+  A pure filter as `_filters` reads it (`sort` without `-o`/`--compress-program`, `uniq` without file arguments,
+  `Sort-Object`, `Measure-Object`, named bare, no assignment in front) runs nothing and now counts as inert in the rest
+  of the line. Still denied: a git read command or `gh` after a writer (`... > log.txt; git status`,
+  `$msg = "..."; gh ... --body $msg`): git runs hooks and configured programs (`post-index-change`, `core.fsmonitor`,
+  a diff driver) that the line may have written, gh its pager, editor and git.
+
 ### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
 
 - A line that defines a function or an alias no longer counts any text in it as data: `sort() { sh; }; echo "git push
@@ -25,6 +52,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - A data command whose output goes into a file or a variable need not be inert itself, only the rest of the line, as
   for a program given prose: `gh pr comment --body "... git push ..." > log.txt` and `git log --grep=push > x.txt`
   were denied, now pass; `... > x.sh; sh x.sh` stays denied.
+- The writer itself must run nothing either (`_writer_quiet`, review #75): its own `$(...)`, an expanding heredoc and,
+  for a git writer, its hooks no longer escape the check of the rest. `echo "push log: $(sh x.sh)" > log.txt`,
+  `cat - push <<EOF > log.txt` with a live `$(...)` body and `git commit ... > out.txt` after a hook written in the
+  line are unresolved; a git writer must use a reading subcommand (`GIT_READ`), so `git log --grep=push > x.txt` stays
+  free.
 - `RUNNERS`: `gtar` (GNU tar under Homebrew), `man` (`-P`/`--pager` runs in a shell), `sg`, `New-Object`
   (`Diagnostics.ProcessStartInfo git, "..."`), `New-ScheduledTaskAction`, `Register-ScheduledTask` (`-Xml`),
   `Set-ScheduledTask`, `Start-ScheduledTask`; `RUN_FLAGS`: `--sh-exec`, `--lua-exec` (`ncat`).

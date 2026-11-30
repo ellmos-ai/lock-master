@@ -107,9 +107,18 @@ PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 # `function Select-Object { $input | iex }`): then no text naming a push in it is data (_voids). Also bash's `name ()`
 # (_Lexer.script) and PowerShell's function: and alias: drives (`${function:sort} = {...}`, `Set-Item function:x`), and
 # $PSDefaultParameterValues, which adds parameters to every command (`['*:OutVariable'] = 'v'`, see _Cmd.captures).
-# Not seen: functions from a sourced file, an imported module or the profile (README, known open ways).
-DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal"}
-PS_DEFINED = re.compile(r"^\$?\{?(?:function|alias):|PSDefaultParameterValues", re.IGNORECASE)  # searched in a word
+# Review #75 (T-20261130-482508340): also behind `builtin`/`command` (_defines), what loads definitions or changes how a
+# name resolves (bash `hash -p`, `trap`, `source`/`.`, `enable`, an assignment to PATH; PowerShell Set-Item, Import-Alias,
+# New-Module, Import-Module, Import-PSSession, Get-Variable), the drives provider-qualified (`...\Alias::x`) and
+# variable:, $ExecutionContext and [scriptblock], dot-sourcing and `&` of a variable or an expression (_ps_canon).
+# Not seen: a provider path built at run time (`New-Item ('func'+'tion:x')`), a function a script run in the line
+# defines globally, one from the profile or an auto-loaded module, a PATH that already holds `.` (README).
+DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal",
+            "hash", "trap", "source", ".", "enable", "set-item", "si", "import-alias", "ipal", "new-module", "nmo",
+            "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv"}
+PS_DEFINED = re.compile(r"(?:^|\\)\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
+                        r"|\$ExecutionContext|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias: ` is prose
+PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -357,6 +366,8 @@ class _Cmd:
         self.words, self.literal, self.subs, self.redirects, self.bodies, self.sep = [], [], [], [], [], ""
         self.rlit = []  # per redirection: is its target literal (PowerShell lexer only)
         self.captures = False  # its pipeline's output goes into a variable: `$v = ...`, -OutVariable (PowerShell only)
+        self.stores = False  # Out-File: writes a file and runs nothing; only the file system takes it, no function: or
+        # alias: drive as Set-Content would (PowerShell only, see _inert)
 
 
 class _Lexer:
@@ -627,10 +638,24 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
             and (name != "uniq" or all(w.startswith("-") for w in rest)))
 
 
+def _defines(cmd: _Cmd) -> bool:
+    """Does the command define a function or an alias (DEFINERS), run text from where the accounting cannot follow it
+    (RERUNS) or set PATH? `builtin` and `command` are looked through (`builtin alias`, `command -p eval`); a word after
+    them that is no literal may be any of these."""
+    h, name = _kind(cmd)[:2]
+    while name in ("builtin", "command"):
+        h += 1
+        while h < len(cmd.words) and cmd.literal[h] and cmd.words[h].startswith("-"):
+            h += 1
+        if h < len(cmd.words) and not cmd.literal[h]:
+            return True
+        name = _name(cmd.words[h]) if h < len(cmd.words) else None
+    return name in DEFINERS | RERUNS or any(PATH_SET.match(w) for w in cmd.words)
+
+
 def _voids(cmds: list[_Cmd]) -> bool:
-    """Does a command, also inside `$(...)` or a block, define a function or an alias (DEFINERS) or run text from where
-    the accounting cannot follow it (RERUNS)?"""
-    return any(_kind(c)[1] in DEFINERS | RERUNS or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
+    """Does a command, also inside `$(...)` or a block, give a command another meaning (_defines)?"""
+    return any(_defines(c) or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
 
 
 def _writer_quiet(cmd: _Cmd) -> bool:
@@ -642,9 +667,11 @@ def _writer_quiet(cmd: _Cmd) -> bool:
 
 
 def _inert(cmds: list[_Cmd]) -> bool:
-    """Runs nothing but data commands and cd, also inside `$(...)` and heredoc bodies -- so a file written earlier in
-    the same command line cannot run."""
-    return all((kind[4] in ("empty", "cd") or (kind[4] == "data" and kind[1] in DATA_COMMANDS))
+    """Runs nothing but data commands, cd, a pure filter (`sort hits.txt`, see _filters) and PowerShell's Out-File, also
+    inside `$(...)` and heredoc bodies -- so a file written earlier in the same command line cannot run
+    (`$r = agy ...; $r | Out-File agy.log` is free)."""
+    return all((kind[4] in ("empty", "cd") or (kind[4] == "data" and kind[1] in DATA_COMMANDS) or c.stores
+                or (kind[4] == "other" and kind[0] == 0 and kind[1] in PURE_FILTERS and _filters(c, kind)))
                and not any(live and any(x in body for x in LIVE) for body, live in c.bodies)
                and all(_inert(s) for subs in c.subs for s in subs)
                for c in cmds for kind in [_kind(c)])
@@ -790,6 +817,7 @@ PS_DATA = {"write-output": "echo", "write-host": "echo", "echo": "echo", "get-co
            "select": "cat", "where-object": "grep", "where": "grep", "?": "grep",
            "out-string": "cat", "out-null": "cat", "out-host": "cat",  # `git push ... 2>&1 | Out-String` keeps the paths
            "tee-object": "tee",  # as its alias `tee`: writes a file or a variable, then the rest must run nothing
+           "if": "echo",  # `if (...) {...} else {...}`: runs its condition and blocks only, both checked as scripts
            }  # read what they get, run nothing: bash's data commands (a scriptblock argument is checked as a script)
 PS_COPY = {"copy-item", "cpi", "cp", "copy"}  # their -Path is only read, the destination is written
 PS_PATH_PARAMS = ("path", "literalpath", "filepath", "destination", "pspath", "name")  # abbreviations count: -Lit, -d
@@ -816,7 +844,7 @@ PS_OPAQUE = {"invoke-expression", "iex", "invoke-command", "icm"}  # run text or
 RERUNS = {*PS_OPAQUE, "eval", "start-transcript"}
 # -OutVariable and its kin keep a command's output in a variable, like `$v = ...` (_Cmd.captures): it may run later
 PS_CAPTURE_PARAMS = ("outvariable", "pipelinevariable", "errorvariable", "warningvariable", "informationvariable")
-PS_VARIABLE = re.compile(r"\$(?:\{[^}]*\}|[\w:]+)")  # `$r` alone prints its value
+PS_VARIABLE = re.compile(r"\$(?:\{[^}]*\}|[\w:]+)(?:\.\w+)*")  # `$r` or `$r.Count` alone prints its value (no call)
 PS_COMPARE = re.compile(r"-[ci]?(?:not)?(?:eq|ne|gt|ge|lt|le|like|match|contains|in|is|replace|split)", re.IGNORECASE)
 PS_SCRIPT = re.compile(r"\.psm?1$|[/\\](?!.*\.(?:exe|com|bat|cmd)$)[^/\\]*$", re.IGNORECASE)  # a script: it may cd
 PS_SHELLS = {"powershell", "pwsh"}
@@ -852,11 +880,15 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
-        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)  # before `$function:x =` is dropped
+        # before `$function:x =` is dropped; a word with a blank is prose (`--body "alias: ..."`), no drive or variable
+        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)
         called = False
         while words:
             if literal[0] and words[0] in ("&", "."):
-                lexer.odd = lexer.odd or len(words) > 1 and (not literal[1] or words[1] == "(...)")
+                unread = len(words) > 1 and (not literal[1] or words[1] == "(...)")
+                lexer.odd = lexer.odd or unread
+                # `& $c ...`, `& (gcm Set-Al*) ...` may define anything; dot-sourcing defines in the caller's scope
+                lexer.voids = lexer.voids or unread or words[0] == "."
                 drop, called = 1, True
             elif len(words) > 1 and words[0][:1] == "$" and words[1] in ("=", "+="):
                 drop, cmd.captures = 2, True
@@ -876,6 +908,9 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
                 lexer.comments += _mentions(name)  # Push-Location says push: accounted for, it is a cd
                 words[0] = "cd"
             else:
+                cmd.stores = name == "out-file"
+                if name == "if" and not all(_inert(x) for sub in subs for x in sub):
+                    lexer.odd = True  # condition and blocks run in the line's scope: `$env:GIT_DIR = ...` moves it
                 words[0] = PS_DATA.get(name, words[0])
     return cmds
 
