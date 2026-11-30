@@ -113,10 +113,12 @@ PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 # variable:, $ExecutionContext and [scriptblock], dot-sourcing and `&` of a variable or an expression (_ps_canon).
 # Not seen: a provider path built at run time (`New-Item ('func'+'tion:x')`), a function a script run in the line
 # defines globally, one from the profile or an auto-loaded module, a PATH that already holds `.` (README).
+# Review #76 (T-20261130-186677620): a drive in an array (`-Path x.txt,function:x`), after a parameter's colon
+# (`-Path:function:x`) and a new drive on a provider (`New-PSDrive q Function ''`, then `New-Item q:x`).
 DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal",
             "hash", "trap", "source", ".", "enable", "set-item", "si", "import-alias", "ipal", "new-module", "nmo",
-            "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv"}
-PS_DEFINED = re.compile(r"(?:^|\\)\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
+            "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv", "new-psdrive", "ndr", "mount"}
+PS_DEFINED = re.compile(r"(?:^|[\\,:])\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
                         r"|\$ExecutionContext|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias: ` is prose
 PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
