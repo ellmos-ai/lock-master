@@ -146,3 +146,30 @@ def test_a_pure_filter_after_a_writer_stays_free_in_powershell(project, tmp_path
 @pytest.mark.parametrize("cmd", FILTER_BASH_RUNS)
 def test_a_filter_that_may_run_after_a_writer_is_unresolved(project, cmd):
     assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+# review of #76: a blank after the colon is prose only right after it; `if` runs its condition and blocks in scope ----
+REVIEW76_PS_RUNS = [
+    "$PSDefaultParameterValues['Write-Output: OutVariable'] = 'v'; Write-Output 'git -C {p} push origin main'; "
+    "pwsh -c $v",
+    "$PSDefaultParameterValues['Write-Output :OutVariable'] = 'v'; Write-Output 'git -C {p} push origin main'; "
+    "pwsh -c $v",
+    "New-Item -Path 'function:Sort-Object ' -Value {{ $input | pwsh -c - }}; "
+    'Write-Output "git -C {p} push origin main" | Sort-Object',  # PowerShell trims the trailing blank
+    "New-Item 'alias:Sort-Object ' -Value iex; Write-Output \"git -C {p} push origin main\" | Sort-Object",
+    "if ($true) {{ [Environment]::SetEnvironmentVariable('GIT_DIR', '{p}/.git') }}; git push origin main",
+    "if ([Environment]::SetEnvironmentVariable('GIT_DIR', '{p}/.git')) {{}}; git push origin main",
+    "if ($true) {{ $env:GIT_DIR = Join-Path '{p}' '.git' }}; git push origin main",
+    "if ($true) {{ New-Item env:GIT_DIR -Value '{p}/.git' }}; git push origin main",
+]
+REVIEW76_PS_TEXT = ['gh pr comment 76 --body "alias: Sort-Object war nur Text, kein git -C {p} push" > log.txt']
+
+
+@pytest.mark.parametrize("cmd", REVIEW76_PS_RUNS)
+def test_review76_cases_are_unresolved(project, cmd):
+    assert ps_pushes(project, cmd) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", REVIEW76_PS_TEXT)
+def test_a_colon_followed_by_a_blank_stays_prose(project, tmp_path_factory, cmd):
+    assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd

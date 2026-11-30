@@ -116,8 +116,8 @@ PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
 DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal",
             "hash", "trap", "source", ".", "enable", "set-item", "si", "import-alias", "ipal", "new-module", "nmo",
             "import-module", "ipmo", "import-pssession", "ipsn", "get-variable", "gv"}
-PS_DEFINED = re.compile(r"(?:^|\\)\$?\{?(?:function|alias|variable):|PSDefaultParameterValues|\$ExecutionContext"
-                        r"|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias:` in prose is no definition
+PS_DEFINED = re.compile(r"(?:^|\\)\$?\{?(?:function|alias|variable):(?!\s)|PSDefaultParameterValues"
+                        r"|\$ExecutionContext|scriptblock\]", re.IGNORECASE)  # searched in a word; `alias: ` is prose
 PATH_SET = re.compile(r"PATH\+?=")  # `PATH=.:$PATH`, `export PATH=...`: a data command may then be any script
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
@@ -881,8 +881,7 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
         # before `$function:x =` is dropped; a word with a blank is prose (`--body "alias: ..."`), no drive or variable
-        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) and (w[:2] == "${" or not re.search(r"\s", w))
-                                         for w in words)
+        lexer.voids = lexer.voids or any(PS_DEFINED.search(w) for w in words)
         called = False
         while words:
             if literal[0] and words[0] in ("&", "."):
@@ -910,6 +909,8 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
                 words[0] = "cd"
             else:
                 cmd.stores = name == "out-file"
+                if name == "if" and not all(_inert(x) for sub in subs for x in sub):
+                    lexer.odd = True  # condition and blocks run in the line's scope: `$env:GIT_DIR = ...` moves it
                 words[0] = PS_DATA.get(name, words[0])
     return cmds
 
