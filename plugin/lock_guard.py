@@ -132,10 +132,15 @@ RUNNERS = {
     "for", "select", "foreach", "foreach-object", "%", "tar", "zip", "ex", "view", "rvim", "rview", "gvim", "vimdiff",
     "ed", "dc", "m4", "gdb", "lldb", "ftp", "sftp", "sqlite3", "duckdb", "psql", "mysql", "socat", "hyperfine",
     "concurrently", "nodemon", "watchexec", "entr", "forfiles", "wmic", "mshta", "wscript", "cscript", "rundll32",
-    "add-type", "invoke-wmimethod", "invoke-cimmethod"}
+    "add-type", "invoke-wmimethod", "invoke-cimmethod",
+    # T-20261130-200520643: GNU tar as Homebrew names it, `man -P "..."` (its pager runs in a shell), `sg group "..."`,
+    # `New-Object Diagnostics.ProcessStartInfo git, "..."`, a scheduled task's action
+    "gtar", "man", "sg", "new-object", "new-scheduledtaskaction", "register-scheduledtask", "set-scheduledtask",
+    "start-scheduledtask"}
 RUN_FLAGS = {"-c", "-e", "--command", "--eval", "--exec", "--execute", "-exec", "-execdir", "-ok", "-okdir", "-ex",
-             "-command", "/c", "/k", "/r", "--shell"}  # an option whose value is run (`flock f -c "..."`); a `/` switch
-# and a longer one in any case (Windows switches ignore case: `forfiles /C`), `-c`/`-e` as written (`-C dir`, `-E`)
+             "-command", "/c", "/k", "/r", "--shell", "--sh-exec", "--lua-exec"}  # an option whose value is run
+# (`flock f -c "..."`, `ncat --sh-exec "..."`); a `/` switch and a longer one in any case (Windows switches ignore
+# case: `forfiles /C`), `-c`/`-e` as written (`-C dir`, `-E`)
 SCRIPT_FILE = re.compile(r"\.(?:sh|bash|zsh|ksh|fish|ps1|psm1|py|pyw|js|mjs|cjs|ts|pl|rb|php|lua|bat|cmd|vbs|wsf|jar)$",
                          re.IGNORECASE)  # a command word naming a script: it may run its arguments
 GIT_DATA = {"add", "branch", "checkout", "commit", "diff", "log", "show", "stash", "status", "switch", "tag",

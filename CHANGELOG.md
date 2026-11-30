@@ -25,6 +25,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - A data command whose output goes into a file or a variable need not be inert itself, only the rest of the line, as
   for a program given prose: `gh pr comment --body "... git push ..." > log.txt` and `git log --grep=push > x.txt`
   were denied, now pass; `... > x.sh; sh x.sh` stays denied.
+- `RUNNERS`: `gtar` (GNU tar under Homebrew), `man` (`-P`/`--pager` runs in a shell), `sg`, `New-Object`
+  (`Diagnostics.ProcessStartInfo git, "..."`), `New-ScheduledTaskAction`, `Register-ScheduledTask` (`-Xml`),
+  `Set-ScheduledTask`, `Start-ScheduledTask`; `RUN_FLAGS`: `--sh-exec`, `--lua-exec` (`ncat`).
 
 ### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
 

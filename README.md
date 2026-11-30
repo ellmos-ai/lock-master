@@ -360,8 +360,9 @@ targets are literal; these it does not see, on purpose:
   default, `--all`/`--branches` without force for the branches other than HEAD's, a branch whose tracking ref is gone,
   and a refspec without colon that `push.default=upstream` maps to another branch;
 - a program that runs the text it is given but is not on the guard's list of runners (`RUNNERS` in
-  `plugin/lock_guard.py`: shells, wrappers such as `nohup`/`sudo`/`xargs`/`ssh`, interpreters, `make`/`npm`, `tar`,
-  `ex`/`ed`, `sqlite3`, `wmic`, `Add-Type`, the keywords `for`/`select`/`foreach`, builtins such as `alias`/`trap`):
+  `plugin/lock_guard.py`: shells, wrappers such as `nohup`/`sudo`/`sg`/`xargs`/`ssh`, interpreters, `make`/`npm`,
+  `tar`/`gtar`, `man`, `ex`/`ed`, `sqlite3`, `wmic`, `Add-Type`, `New-Object`, the ScheduledTask cmdlets, the keywords
+  `for`/`select`/`foreach`, builtins such as `alias`/`trap`; options such as `--sh-exec`):
   text naming a push in its arguments reads as data;
 - a function or alias the line does not define itself -- from a sourced file, an imported module or the shell profile
   (a definition in the line itself makes no text in it data);

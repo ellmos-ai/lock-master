@@ -118,6 +118,41 @@ def test_a_stored_text_that_only_prints_stays_free(project, tmp_path_factory, cm
     assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
 
 
+# (3) programs that run a text they are given, now on RUNNERS / RUN_FLAGS ----------------------------------------------
+RUNNER_BASH_RUNS = [
+    'gtar -cf x.tar --checkpoint=1 --checkpoint-action=exec="git push origin main" f',  # Homebrew GNU tar
+    'man -P "git push origin main" ls', 'man --pager="git push origin main" ls',
+    'ncat -l 1234 --sh-exec "git push origin main"', 'ncat -l 1234 --sh-exec="git push origin main"',
+    'ncat -l 1234 --lua-exec "git push origin main"',
+    'sg staff "git push origin main"', 'sg staff -c "git push origin main"',
+]
+RUNNER_PS_RUNS = [
+    '$i = New-Object Diagnostics.ProcessStartInfo git, "-C {p} push origin main"; [Diagnostics.Process]::Start($i)',
+    '$i = New-Object System.Diagnostics.ProcessStartInfo -ArgumentList git, "-C {p} push origin main"; '
+    '[Diagnostics.Process]::Start($i)',
+    '[Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]::new("git", "-C {p} push origin main"))',  # main too
+    '$a = New-ScheduledTaskAction -Execute git -Argument "-C {p} push origin main"; '
+    'Register-ScheduledTask -TaskName t -Action $a; Start-ScheduledTask t',
+    'Set-ScheduledTask -TaskName t -Action (New-ScheduledTaskAction -Execute git -Argument "-C {p} push origin main")',
+]  # the `$x = ...` forms are unresolved since (2) too: the kept object runs later. Without a variable:
+RUNNER_PS_ARGS = [
+    'New-Object Diagnostics.ProcessStartInfo git, "-C {p} push origin main"',
+    'New-ScheduledTaskAction -Execute git -Argument "-C {p} push origin main"',
+    'Register-ScheduledTask -TaskName t -Xml "<Exec><Command>git</Command><Arguments>-C {p} push origin main'
+    '</Arguments></Exec>"; Start-ScheduledTask t',
+]
+
+
+@pytest.mark.parametrize("cmd", RUNNER_BASH_RUNS)
+def test_a_runner_given_the_text_is_unresolved_in_bash(project, cmd):
+    assert lock_guard.push_dirs(cmd, project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("cmd", RUNNER_PS_RUNS + RUNNER_PS_ARGS)
+def test_a_runner_given_the_text_is_unresolved_in_powershell(project, tmp_path_factory, cmd):
+    assert ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
 # the cases T-20261129-597571002 was about stay free, with a foreign lock on the project --------------------------------
 TEXT_BASH = [
     'gh pr comment 74 --repo o/r --body "Befund: git push ist blockiert"',
