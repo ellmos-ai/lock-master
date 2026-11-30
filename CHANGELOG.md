@@ -7,6 +7,33 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: follow-ups of review #76 (T-20261130-186677620)
+
+Each item was measured with `pwsh -NoProfile` or Git Bash; tests: `tests/test_plugin_guard_r4.py`.
+
+- Definitions not read before (free on main): a drive in an array or after a parameter's colon
+  (`New-Item -Path x.txt,function:Sort-Object`, `-Path:function:x`), a new drive (`New-PSDrive q Function ''`, then
+  `New-Item q:x`; also `ndr`, `mount`), a type name with blanks inside its brackets (`[ scriptblock ]::Create(...)`;
+  the .NET write check reads `[ IO.File ]::` the same way), bash `printf -v PATH`, `read`/`mapfile`/`readarray PATH`,
+  `let PATH=0`, a nameref (`declare -n p=PATH`), `unset PATH` (bash then looks in the current folder), a definer or
+  `read` behind a keyword (`if alias sort=sh; then`, `while read PATH`, `{ alias ...; }`, `! read PATH`) and a command
+  word known only at run time (`x=eval; $x 'sort() { sh; }'`).
+- PowerShell runs `$(...)`, `(...)`, blocks and every pipeline stage in the line's process. The `if` rule of #76 is
+  generalised: a sub-script that runs more than data commands, or a pipeline stage other than git, a data command, a
+  pure filter, `Out-File` or `ForEach-Object {...}`, leaves a push in the line unresolved
+  (`Write-Output $([Environment]::SetEnvironmentVariable('GIT_DIR', ...))`, a Where-Object or ForEach-Object block
+  setting `$env:GIT_DIR`, `New-Item env:GIT_DIR ... | Out-Null` resolved to the agent's folder on main). New false
+  alarm, accepted: a cmdlet in `$(...)` before a push (`Write-Output $(Get-Date); git push`).
+- Only the bare names count: `Out-File.exe` no longer counts as `Out-File`, and `cd.exe <dir>`, `Set-Location.exe`,
+  `pushd.exe`, bash `CD` and `/usr/bin/cd` no longer move the push. They fail or run in a child, so from a locked folder
+  the push ran there while the guard resolved it to the named folder (open on main).
+- False alarm fixed: `PATH=` counts in assignment position only (or as the argument of a declaring builtin):
+  `echo PATH=x; git push` and a gh body with `PATH=x` pass. `PATH=x git push` stays denied, and so does
+  `env PATH=... cmd`, which sets it for its child only, as on main.
+- README: files a later call runs without naming the push (the PowerShell profile, a git hook, the git config, a shell
+  start-up file) are named as an open way: `$r | Out-File $PROFILE` and `... > $PROFILE` pass. The wording on prose
+  after a drive's colon is corrected (README, the entry below, the code comment in `_ps_canon`).
+
 ### Plugin guard: follow-ups of review #75 (T-20261130-482508340)
 
 - Tests: the PowerShell writer cases of `tests/test_plugin_guard_t200.py` (5) check the push verdict itself, not a
@@ -25,8 +52,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `[scriptblock]`, the drives provider-qualified (`Microsoft.PowerShell.Core\Alias::x`) and `variable:`, dot-sourcing
   and `&` of a variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). The README claimed that any definition in
   the line makes no text in it data; it now names what is read and what stays open (a provider path built at run time,
-  a function a script run in the line defines globally, a `PATH` that already holds `.`). A drive named in a word with
-  a blank is prose: `gh pr comment --body "alias: ... git push ..."` was denied on main and passes.
+  a function a script run in the line defines globally, a `PATH` that already holds `.`). A blank right after a
+  drive's colon is prose (PowerShell trims other blanks: `'function:x '` defines x, review of #76):
+  `gh pr comment --body "alias: ... git push ..."` was denied on main and passes.
 - False alarm fixed (on main too): a pure filter after a writer, `grep -rn "git push" ... > hits.txt; sort hits.txt`.
   A pure filter as `_filters` reads it (`sort` without `-o`/`--compress-program`, `uniq` without file arguments,
   `Sort-Object`, `Measure-Object`, named bare, no assignment in front) runs nothing and now counts as inert in the rest

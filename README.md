@@ -365,15 +365,20 @@ targets are literal; these it does not see, on purpose:
   `for`/`select`/`foreach`, builtins such as `alias`/`trap`; options such as `--sh-exec`):
   text naming a push in its arguments reads as data;
 - a function, an alias or a command lookup changed in a way the guard does not read. It reads names and fixed forms:
-  definitions by command name (`function`, `alias`, `Set-Alias`, `Set-Item` ..., also behind `builtin`/`command`),
-  bash `name ()`, `hash`, `trap`, `source`/`.`, `enable` and an assignment to `PATH`; PowerShell's `function:`,
-  `alias:` and `variable:` drives (also provider-qualified, `...\Alias::x`), `$PSDefaultParameterValues`,
-  `Get-Variable`, `$ExecutionContext`, `[scriptblock]`, `Import-Alias`, `New-Module`/`Import-Module`/`Import-PSSession`,
-  dot-sourcing and `&` of a variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). Not seen: a provider path
-  built at run time (`New-Item -Path ('func'+'tion:Sort-Object')`), a function that a PowerShell script run in the
-  line defines globally (`./x.ps1` with `function global:Sort-Object`), the shell profile, an auto-loaded module, a
-  `PATH` that already holds `.` or another folder the line writes to, and a drive named in a word with a blank
-  (`"alias: ..."` reads as prose);
+  definitions by command name (`function`, `alias`, `Set-Alias`, `Set-Item` ..., also behind `builtin`/`command` and
+  bash's keywords: `if alias ...; then`), a command word known only at run time (`$x '...'`), bash `name ()`, `hash`,
+  `trap`, `source`/`.`, `enable` and `PATH` set by an assignment (`PATH=.:$PATH`, not `echo PATH=x`) or a builtin
+  (`export`/`declare`/`local`/`let PATH=...`, a nameref `declare -n p=PATH`, `read`/`mapfile PATH`, `printf -v PATH`,
+  `unset PATH`); PowerShell's `function:`, `alias:` and `variable:` drives (also provider-qualified, `...\Alias::x`,
+  in an array, `-Path x.txt,function:x`, and after a parameter's colon, `-Path:function:x`), a new drive
+  (`New-PSDrive`/`ndr`/`mount`), `$PSDefaultParameterValues`, `Get-Variable`, `$ExecutionContext`, `[scriptblock]`
+  (also `[ scriptblock ]`), `Import-Alias`, `New-Module`/`Import-Module`/`Import-PSSession`, dot-sourcing and `&` of a
+  variable or an expression (`& $c`, `& (Get-Command Set-Al*)`). A blank right after a drive's colon is prose
+  (`"alias: ..."`, PowerShell defines nothing there; it trims other blanks, so `'function:x '` counts). Not seen: a
+  provider path built at run time (`New-Item -Path ('func'+'tion:Sort-Object')`), a function that a PowerShell script
+  run in the line defines globally (`./x.ps1` with `function global:Sort-Object`), the shell profile, an auto-loaded
+  module, a `PATH` that already holds `.` or another folder the line writes to, an arithmetic assignment with blanks
+  (`(( PATH = 0 ))`);
 - text kept somewhere other than a file, a variable or a transcript (the registry, an environment variable set through
   .NET) and run by a program other than `iex`/`Invoke-Command`/`eval`;
 - a file that a later call runs without naming it: text about a push written to the PowerShell profile
@@ -402,7 +407,13 @@ open ways above for what is read) and has no
 In PowerShell, relative paths follow each literal `cd` of the line's top level to an existing folder; after any other
 `cd` (a variable, `cd -`, one inside a block or `$(...)`) they are unclear, and the folders the literal `cd`s lead to
 are checked against locks too (no lease, no board claim). A script, `.`/`&` with a script path and `iex` may change the
-location, also inside `$(...)`: a push in such a line is denied, as an unresolved one.
+location, also inside `$(...)`: a push in such a line is denied, as an unresolved one. PowerShell runs `$(...)`, `(...)`,
+blocks and every pipeline stage in the line's process, so code there may move a push as well (`$env:GIT_DIR = ...`,
+`[Environment]::SetEnvironmentVariable(...)`, `New-Item env:GIT_DIR ... | Out-Null`): a push is resolved only when
+these run data commands alone (a stage may also be git, a pure filter, `Out-File` or `ForEach-Object {...}`), so
+`Write-Output $(Get-Date)` before a push is denied too. Only the bare names count: `cd.exe`, `Set-Location.exe` and
+`Out-File.exe` are programs on `PATH`, not the cmdlets, and bash's `cd` is the word `cd` alone (`CD`, `/usr/bin/cd`
+move nothing).
 
 Install from the ellmos marketplace:
 

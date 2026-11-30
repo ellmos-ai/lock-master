@@ -922,7 +922,8 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
-        # before `$function:x =` is dropped; a word with a blank is prose (`--body "alias: ..."`), no drive or variable
+        # before `$function:x =` is dropped; only a blank right after the drive's colon is prose (`--body "alias:
+        # ..."`): PowerShell trims other blanks, `'function:x '` defines x (measured, review #76)
         lexer.voids = (lexer.voids or any(PS_DEFINED.search(w) for w in words)
                        or bool(PS_SCRIPTBLOCK.search(" ".join(words))))
         called = False
