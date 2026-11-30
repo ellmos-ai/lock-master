@@ -328,7 +328,9 @@ operations: git-push, deploy
 This repository is also a Claude Code plugin. It makes Claude respect the locks of other agents automatically:
 
 - **Hooks:** before every `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, and before `git push` (through `Bash` or
-  `PowerShell`; the PowerShell tool's `Set-Content`, `Remove-Item`, `Move-Item`, `>` and the like count as edits, and what
+  `PowerShell`; the PowerShell tool's `Set-Content`, `Remove-Item`, `Move-Item`, `>`, `Expand-Archive`/`Compress-Archive
+  -DestinationPath`, `Invoke-WebRequest`/`Invoke-RestMethod -OutFile`, `Export-Csv`, `cmd /c del|erase|rd`, `robocopy`,
+  `xcopy`, `git checkout -- <paths>`, `git restore` and `git clean` and the like count as edits, and what
   cannot be read without running it is denied when a foreign lock covers the working directory -- such a path from a
   free directory into a locked one, a variable or pipeline input, is not seen, as in Bash), the plugin checks
   the target with `active_locks_for_path()` and denies the call when a foreign active lock covers it, or when another
@@ -341,6 +343,18 @@ This repository is also a Claude Code plugin. It makes Claude respect the locks 
 - **Commands:** `/ellmos-lock-master:lock`, `/ellmos-lock-master:unlock`, `/ellmos-lock-master:locks`,
   `/ellmos-lock-master:message`.
 - **Skill:** `lock-protocol` (when to lock, lock types, fencing, release).
+
+**Known open ways.** The hook guards against accidental writes and pushes; it is no sandbox. It reads commands whose
+targets are literal; these it does not see, on purpose:
+
+- writes from code it does not run: `python -c "open(...)"`, `node -e`, `New-Object IO.StreamWriter` and other .NET
+  objects (only `[IO.File]::` and `[IO.Directory]::` calls count), a script file -- reading code is no guard's job;
+- obfuscated commands: `cmd /c g^it pu^sh`, `cmd /c d^el x` (cmd.exe removes `^`, the letters never appear in the text),
+  a push spelled without its letters (a variable, a git alias, a script);
+- file writes in the `Bash` tool (only its pushes are checked), and a path that is not literal from a free working
+  directory into a locked one (a variable, pipeline input);
+- a recursive write to a folder (`Remove-Item -Recurse`, `robocopy /MIR`, `git clean` of a folder) is checked against the
+  locks on that folder and above it, not against locks in its subfolders.
 
 Install from the ellmos marketplace:
 

@@ -7,6 +7,22 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: PowerShell write ways with a literal target (T-20261129-107563884, K2)
+
+- The PowerShell tool's writes were read only from `Set-Content`, `Remove-Item`, `Move-Item`, `Copy-Item`, `New-Item`,
+  `Out-File`, `>` and their kin. Now also, each with its literal target: `cmd /c del|erase|rd|rmdir` (the line cmd.exe
+  runs, split at `&`, `|`, `<`, `>`), `robocopy` and `xcopy` (the destination; robocopy also `/LOG:` and, with `/MOV` or
+  `/MOVE`, the source), `Expand-Archive` and `Compress-Archive` (`-DestinationPath`, positional or named; Expand-Archive
+  without one: the location), `Invoke-WebRequest`/`Invoke-RestMethod -OutFile`, `Export-Csv -Path`, and git's
+  `checkout -- <paths>`, `restore <paths>` and `clean [<paths>]` (none: the location; not with `-n`/`--dry-run`), relative
+  to `-C`. What cannot be read (`%VAR%`, `--work-tree`, `--pathspec-from-file`, pathspec magic) is unresolved, as for the
+  other writes.
+- Fixed on the way: a positional argument binds after the parameters given by name, as in PowerShell
+  (`Copy-Item -Path a b` writes b; before, the guard read it as the source and found no target).
+- Left open on purpose, listed in the README under "Known open ways": writes from code (`python -c "open(...)"`,
+  `New-Object IO.StreamWriter`), obfuscated commands (`cmd /c g^it pu^sh`), and locks in subfolders of a folder written
+  recursively. Strict xfail tests keep them visible.
+
 ### Plugin guard: tree diff per target ref (T-20261129-107563884, L5/L6)
 
 - What a push publishes was read only from its new commits (`git log ... --not --remotes`). A push without a new commit
