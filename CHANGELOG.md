@@ -7,6 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Plugin guard: follow-ups of review #74 (T-20261130-200520643)
+
+- A line that defines a function or an alias no longer counts any text in it as data: `sort() { sh; }; echo "git push
+  ..." | sort`, `function cut { sh; }`, `grep() { sh; }`, `echo() { sh -c "$1"; }`, PowerShell `function`/`filter`,
+  `Set-Alias`/`sal`, `New-Alias`/`nal` and the `function:`/`alias:` drives (`${function:Sort-Object} = {...}`). The
+  definition may give the data command, the filter or the program given prose another meaning, so a push named in the
+  line is unresolved (`grep()` and `function Select-Object` were open on main too). Tests:
+  `tests/test_plugin_guard_t200.py`.
+
 ### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
 
 - The second-instance review of PR #74 found 20 of 30 probes passing that main denied. Fixed, each one a regression

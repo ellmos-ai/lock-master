@@ -103,6 +103,12 @@ DATA_COMMANDS = {"echo", "printf", "cat", "grep", "egrep", "fgrep", "head", "tai
 # the list: anything with a file target or a program option. `sort` counts without -o/--output/--compress-program,
 # `uniq` without an input or output file (_filters).
 PURE_FILTERS = {"sort", "uniq", "sort-object", "measure-object"}
+# A line that defines a function or an alias may give any command another meaning (`sort() { sh; }; ... | sort`,
+# `function Select-Object { $input | iex }`): then no text naming a push in it is data (_voids). Also bash's `name ()`
+# (_Lexer.script) and PowerShell's function: and alias: drives (`${function:sort} = {...}`, `Set-Item function:x`).
+# Not seen: functions from a sourced file, an imported module or the profile (README, known open ways).
+DEFINERS = {"function", "filter", "alias", "set-alias", "sal", "new-alias", "nal"}
+PS_DEFINED = re.compile(r"\$?\{?(?:function|alias):", re.IGNORECASE)
 # Programs that run the text or the input they are given (T-20261129-597571002): shells, wrappers, interpreters, tools
 # with an exec option. Text naming a push in an argument of any other program (agy -p "...", usmc note "...", rg "...")
 # is data; given to one of these, it is not understood and stays unresolved. A list, so a runner not on it is not
@@ -358,6 +364,7 @@ class _Lexer:
     def __init__(self, text: str):
         self.s, self.i, self.odd, self.comments = text, 0, False, 0  # comments: how many mention a push
         self.hides = False
+        self.voids = False  # the line may give a command another meaning: no text in it is data (DEFINERS)
 
     def script(self, closer: bool = False) -> list[_Cmd]:
         s, cmds, cmd, pending = self.s, [], _Cmd(), []
@@ -384,6 +391,8 @@ class _Lexer:
                     continue
                 if closer and op == "(":
                     raise _Unsupported("subshell inside $(...)")
+                self.voids = self.voids or (op == "(" and len(cmd.words) == 1 and not ASSIGN.match(cmd.words[0])
+                                            and s[self.i:].lstrip(" \t")[:1] == ")")  # `sort () { sh; }`
                 cmd.sep, self.odd = op, self.odd or op not in SEPARATORS
                 cmds.append(cmd)
                 cmd = _Cmd()
@@ -611,6 +620,11 @@ def _filters(cmd: _Cmd, kind: tuple) -> bool:
             and (name != "uniq" or all(w.startswith("-") for w in rest)))
 
 
+def _voids(cmds: list[_Cmd]) -> bool:
+    """Does a command, also inside `$(...)` or a block, define a function or an alias (DEFINERS)?"""
+    return any(_kind(c)[1] in DEFINERS or any(_voids(s) for subs in c.subs for s in subs) for c in cmds)
+
+
 def _inert(cmds: list[_Cmd]) -> bool:
     """Runs nothing but data commands and cd, also inside `$(...)` and heredoc bodies -- so a file written earlier in
     the same command line cannot run."""
@@ -734,7 +748,8 @@ def _push_calls(command: str, cwd: Path, lexer_class=_Lexer) -> list[tuple[Path,
         found = f["found"]
         rest = [c for c in cmds if not any(c is w for w in f["writers"])]
         if pushy and ((f["wrote"] and not _inert(cmds)) or (f["writers"] and not _inert(rest))
-                      or not (lexer.comments or _tree_mentions(cmds))):
+                      or not (lexer.comments or _tree_mentions(cmds))
+                      or ((lexer.voids or _voids(cmds)) and _tree_mentions(cmds))):
             found.append(UNRESOLVED)  # the second: the letters are there but no word carries them -- not understood
     except (_Unsupported, RecursionError):  # RecursionError: $(...) nested hundreds of levels deep
         return [(UNRESOLVED, None)] if pushy or lexer.hides else []
@@ -805,6 +820,7 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
     (F3)."""
     for cmd in cmds:
         words, literal, subs = cmd.words, cmd.literal, cmd.subs
+        lexer.voids = lexer.voids or any(PS_DEFINED.match(w) for w in words)  # before `$function:x =` is dropped
         while words:
             if literal[0] and words[0] in ("&", "."):
                 lexer.odd = lexer.odd or len(words) > 1 and (not literal[1] or words[1] == "(...)")
