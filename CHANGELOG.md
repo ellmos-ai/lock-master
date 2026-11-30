@@ -7,6 +7,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-11-30
+
 ### Plugin guard: follow-ups of review #76 (T-20261130-186677620)
 
 Each item was measured with `pwsh -NoProfile` or Git Bash; tests: `tests/test_plugin_guard_r4.py`.
