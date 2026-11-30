@@ -122,6 +122,36 @@ def test_data_in_the_line_process_keeps_the_push_resolved(tmp_path_factory, cmd)
     assert [Path(t).resolve() for t in ps_push(cmd, free)] == [free.resolve()], cmd
 
 
+# (5) a name with .exe or another spelling is not the cmdlet or the builtin (measured: each fails, no cd) ---------
+AGY_P = '$r = agy.exe -p "Do NOT run git -C {p} push origin main" 2>&1; '
+EXE_PS_RUNS = [AGY_P + "$r | Out-File.exe x.txt"]
+CD_RUNS = [("ps", "cd.exe {f}; " + GP), ("ps", "Set-Location.exe {f}; " + GP), ("ps", "pushd.exe {f}; " + GP),
+           ("bash", "cd.exe {f}; " + GP), ("bash", "CD {f}; " + GP), ("bash", "/usr/bin/cd {f}; " + GP)]
+CD_FREE = [("ps", "cd {f}; " + GP), ("ps", "Set-Location {f}; " + GP), ("ps", "CD {f}; " + GP),
+           ("bash", "cd {f}; " + GP), ("bash", "cd {f} && " + GP), ("bash", '"cd" {f}; ' + GP)]
+
+
+@pytest.mark.parametrize("cmd", EXE_PS_RUNS)
+def test_a_program_named_out_file_exe_is_no_out_file(project, cmd):
+    assert ps_push(cmd.format(p=project.as_posix()), project) == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("shell, cmd", CD_RUNS)
+def test_a_cd_that_is_no_builtin_does_not_move_the_push(project, tmp_path_factory, shell, cmd):
+    """The agent stands in the locked project; only a real cd leaves it."""
+    cmd = cmd.format(f=tmp_path_factory.mktemp("free").as_posix())
+    got = lock_guard.push_dirs(cmd, project) if shell == "bash" else ps_push(cmd, project)
+    assert got == [UNRESOLVED], cmd
+
+
+@pytest.mark.parametrize("shell, cmd", CD_FREE)
+def test_a_real_cd_still_moves_the_push(project, tmp_path_factory, shell, cmd):
+    free = tmp_path_factory.mktemp("free")
+    cmd = cmd.format(f=free.as_posix())
+    got = lock_guard.push_dirs(cmd, project) if shell == "bash" else ps_push(cmd, project)
+    assert [Path(t).resolve() for t in got] == [free.resolve()], cmd
+
+
 def test_a_dotnet_write_with_blanks_in_the_brackets_is_unclear(project, tmp_path):
     p = project.as_posix()
     assert ("edit", UNRESOLVED, None) in lock_guard._ps_calls(f"[ IO.File ]::WriteAllText('{p}/x.txt', 'y')", tmp_path)

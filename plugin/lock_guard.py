@@ -588,7 +588,8 @@ def _kind(cmd: _Cmd) -> tuple[int, str | None, int | None, list[str] | None, str
                      and words[sub] in GIT_DATA and not any(w.startswith("--output") for w in words[sub + 1:]))
                  or (name == "gh" and h + 1 < len(words) and cmd.literal[h + 1] and words[h + 1] in GH_DATA)):
         return h, name, sub, chain, "data"
-    return h, name, sub, chain, name if name in ("cd", "git") else "other"
+    # only the builtin moves: `cd.exe`, `CD`, `/usr/bin/cd` fail or run in a child (measured with Git Bash)
+    return h, name, sub, chain, "git" if name == "git" else "cd" if words[h] == "cd" else "other"
 
 
 def _tree_mentions(cmds: list[_Cmd]) -> bool:
@@ -937,7 +938,9 @@ def _ps_canon(cmds: list[_Cmd], lexer: _Lexer) -> list[_Cmd]:
         if not called and len(words) == 1 and not literal[0] and PS_VARIABLE.fullmatch(words[0]):
             words[0], literal[0] = "echo", True  # `$r | Select-Object -Last 5`: prints the value, runs nothing
         if words and literal[0] and not any(ch in words[0] for ch in "/\\"):
-            name = words[0].lower().removesuffix(".exe")
+            # the bare name (review #76): a cmdlet or an alias never ends in .exe; `cd.exe x` and `Set-Location.exe x`
+            # fail and leave the location (measured), `Out-File.exe` is any program on PATH
+            name = words[0].lower()
             if name in PS_CD:
                 lexer.comments += _mentions(name)  # Push-Location says push: accounted for, it is a cd
                 words[0] = "cd"
