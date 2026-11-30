@@ -160,6 +160,36 @@ def test_a_runner_given_the_text_is_unresolved_in_powershell(project, tmp_path_f
     assert ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
 
 
+# (4) Tee-Object writes a file: fine, as long as nothing in the line runs one ----------------------------------------
+TEE_PS_TEXT = [
+    'agy.exe -p "Do NOT run git -C {p} push" 2>&1 | Tee-Object -FilePath probe.log',
+    'agy.exe -p "Do NOT run git -C {p} push" 2>&1 | Tee-Object probe.log | Select-Object -Last 5',
+]
+TEE_PS_RUNS = [
+    'Write-Output "git -C {p} push origin main" | Tee-Object -FilePath x.ps1; ./x.ps1',
+    'Write-Output "git -C {p} push origin main" | Tee-Object x.ps1 | Out-Null; & ./x.ps1',
+    'Write-Output "git -C {p} push origin main" | Tee-Object -Variable v; iex "$v"',
+    'Write-Output "git -C {p} push origin main" | Tee-Object -Variable v | Out-Null; pwsh -c $v',
+    'agy.exe -p "git -C {p} push origin main" | Tee-Object -FilePath x.ps1; ./x.ps1',
+]
+
+
+@pytest.mark.parametrize("cmd", TEE_PS_TEXT)
+def test_tee_object_into_a_file_nothing_runs_is_free(project, tmp_path_factory, cmd):
+    assert not ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", TEE_PS_RUNS)
+def test_tee_object_and_a_runner_is_unresolved(project, tmp_path_factory, cmd):
+    assert ps_denied(project, tmp_path_factory.mktemp("free"), cmd), cmd
+
+
+def test_tee_object_into_a_locked_folder_is_still_an_edit(project, tmp_path_factory):
+    write_lock(project, "LOCK.txt", **FOREIGN)
+    cmd = f'Write-Output ok | Tee-Object -FilePath {project.as_posix()}/probe.log'
+    assert denied(ps(cmd, tmp_path_factory.mktemp("free"))), cmd
+
+
 # the cases T-20261129-597571002 was about stay free, with a foreign lock on the project --------------------------------
 TEXT_BASH = [
     'gh pr comment 74 --repo o/r --body "Befund: git push ist blockiert"',

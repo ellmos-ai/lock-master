@@ -781,6 +781,7 @@ PS_DATA = {"write-output": "echo", "write-host": "echo", "echo": "echo", "get-co
            "gci": "cat", "ls": "cat", "dir": "cat", "get-item": "cat", "gi": "cat", "select-object": "cat",
            "select": "cat", "where-object": "grep", "where": "grep", "?": "grep",
            "out-string": "cat", "out-null": "cat", "out-host": "cat",  # `git push ... 2>&1 | Out-String` keeps the paths
+           "tee-object": "tee",  # as its alias `tee`: writes a file or a variable, then the rest must run nothing
            }  # read what they get, run nothing: bash's data commands (a scriptblock argument is checked as a script)
 PS_COPY = {"copy-item", "cpi", "cp", "copy"}  # their -Path is only read, the destination is written
 PS_PATH_PARAMS = ("path", "literalpath", "filepath", "destination", "pspath", "name")  # abbreviations count: -Lit, -d

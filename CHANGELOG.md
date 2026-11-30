@@ -31,6 +31,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - `$PSDefaultParameterValues` in a line counts as a definition: it adds parameters to every command, so
   `['*:OutVariable'] = 'v'` kept the output of `Write-Output "..."` without the capture rule seeing it (found while
   fixing the above).
+- False alarm fixed: `agy.exe -p "... git push ..." 2>&1 | Tee-Object -FilePath probe.log` was denied (as on main).
+  `Tee-Object` is now read as its alias `tee` already was: a data command that writes a file or a variable, so the
+  rest of the line must run nothing (`| Tee-Object x.ps1; ./x.ps1` and `| Tee-Object -Variable v; iex "$v"` stay
+  denied); the file it writes is still checked as an edit.
 
 ### Plugin guard: review #74 -- the loosening let pushes through (T-20261129-597571002)
 

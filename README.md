@@ -378,10 +378,10 @@ bare or by a path to an `.exe`, with no runner, `-c`/`-e`/`--command`-style opti
 `--exec="..."`, `-c"..."`) or script in front of it and no PowerShell block that runs code; every later pipeline stage
 must be a data command or a pure filter (`head`, `tail`, `wc`, `cut`, `sort` without `-o`/`--compress-program`, `uniq`
 without file arguments, `Out-String`, `Select-Object`, `Sort-Object`, `Measure-Object`) with no `$(...)` or block that
-runs code; when the output goes into a file or a variable (`> log.txt`, `$r = ...`, `-OutVariable`), nothing else in
-the line may run anything; and the line defines no function or alias (`sort() { sh; }`, `function Sort-Object {...}`,
-`Set-Alias`) and has no `iex`/`Invoke-Command`/`eval`/`Start-Transcript`. Otherwise, as
-before, the line is not understood and a push in it is unresolved (`bash -c "git push"`, `eval "..."`,
+runs code; when the output goes into a file or a variable (`> log.txt`, `| tee log.txt`, `| Tee-Object log.txt`,
+`$r = ...`, `-OutVariable`), nothing else in the line may run anything; and the line defines no function or alias
+(`sort() { sh; }`, `function Sort-Object {...}`, `Set-Alias`, `$PSDefaultParameterValues`) and has no
+`iex`/`Invoke-Command`/`eval`/`Start-Transcript`. Otherwise, as before, the line is not understood and a push in it is unresolved (`bash -c "git push"`, `eval "..."`,
 `nohup sh -c "..."`, `./run.sh "git push"`, `npm run push`, `agy -p "..." | sh`, `... | dd of=x.sh; sh x.sh`,
 `... | Out-File x.ps1; ./x.ps1`).
 
