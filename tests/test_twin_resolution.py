@@ -290,10 +290,29 @@ def test_native_repo_boundary_distinguishes_package_git_root_and_worktree(tmp_pa
     )
     index_file = Path(cfg["index_path"])
     index = json.loads(index_file.read_text(encoding="utf-8"))
-    index["by_repo_name"].pop(package.name)
     index["by_clone_path"][lock_utils._path_key(package)] = [str(inner_mirror)]
+    # The exact inner mapping and a stale outer name entry can coexist in
+    # a cached index. Neither the stale twin nor a clear verdict is safe.
+    for named_mirrors in ([mirror], [inner_mirror, mirror]):
+        index["by_repo_name"][package.name] = list(map(str, named_mirrors))
+        index_file.write_text(json.dumps(index), encoding="utf-8")
+        assert lock_utils.twin_dirs_for_path(package, cfg) == ([], "index-unresolved")
+        rc = lock_scan._check_dir(scoped_file, True, True, roots_file)
+        result = json.loads(capsys.readouterr().out)
+        assert rc == 1 and result["twin_status"] == "index-unresolved"
+        assert result["undetermined_reason"] == "twin-status-index-unresolved"
+        assert not result["locks"]
+
+    # Two distinct mirrors with current pointers to the inner repository
+    # are still valid even when one is discovered only through the name.
+    inner_alias = mirror.parent / "inner-alias"
+    inner_alias.mkdir()
+    (inner_alias / lock_utils.REPO_POINTER_NAME).write_text(
+        _pointer(package.name, package), encoding="utf-8",
+    )
+    index["by_repo_name"][package.name] = [str(inner_mirror), str(inner_alias)]
     index_file.write_text(json.dumps(index), encoding="utf-8")
-    assert lock_utils.twin_dirs_for_path(package, cfg) == ([inner_mirror], "ok")
+    assert lock_utils.twin_dirs_for_path(package, cfg) == ([inner_mirror, inner_alias], "ok")
     scan_clear(scoped_file)
 
 
