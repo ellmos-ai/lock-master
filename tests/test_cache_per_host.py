@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import lock_scan
 import lock_utils
+import pytest
 
 
 def _record(path: str = r"C:\ws\p\LOCK.txt") -> dict:
@@ -190,3 +192,84 @@ def test_twin_index_host_placeholder_on_posix_and_windows(tmp_path, monkeypatch)
         path = lock_utils.twin_index_path({
             "index_path": str(tmp_path / f"TWIN-INDEX.{marker}.json")})
         assert path == tmp_path / "TWIN-INDEX.My_Host_01.json"
+
+
+def _set_cache_clock(monkeypatch, instant: datetime) -> None:
+    class CacheClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.astimezone().replace(tzinfo=None)
+
+    monkeypatch.setattr(lock_scan, "datetime", CacheClock)
+
+
+def _cache_as_of(path: Path) -> datetime:
+    line = next(line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("As of: "))
+    return datetime.fromisoformat(line.removeprefix("As of: "))
+
+
+def test_cache_refresh_seconds_is_per_target_and_only_applies_to_unchanged_data(tmp_path, monkeypatch):
+    local = tmp_path / "apfs.md"
+    cloud = tmp_path / "cloud.md"
+    config_path = tmp_path / "lock_roots.json"
+    config_path.write_text(json.dumps({"roots": [], "caches": [
+        {"path": str(local), "refresh_seconds": 600},
+        {"path": str(cloud)},
+    ]}), encoding="utf-8")
+    config = lock_scan.load_config(config_path)
+    start = datetime(2026, 12, 1, 18, 33, 42, tzinfo=timezone.utc)
+    records = [_record()]
+
+    def write_at(offset):
+        scanned = start + timedelta(seconds=offset)
+        _set_cache_clock(monkeypatch, scanned)
+        lock_scan.write_caches(records, scanned, config)
+        return scanned
+
+    write_at(0)
+    for cache in (local, cloud):
+        os.utime(cache, (start.timestamp(), start.timestamp()))
+    write_at(599)
+    assert [_cache_as_of(p) for p in (local, cloud)] == [start, start]
+    assert [p.stat().st_mtime for p in (local, cloud)] == [start.timestamp()] * 2
+
+    at_interval = write_at(600)
+    assert _cache_as_of(local) == at_interval
+    assert _cache_as_of(cloud) == start
+    assert cloud.stat().st_mtime == start.timestamp()
+    os.utime(local, (at_interval.timestamp(), at_interval.timestamp()))
+
+    records.append(_record(r"C:\ws\q\LOCK.txt"))
+    changed = write_at(601)
+    assert [_cache_as_of(p) for p in (local, cloud)] == [changed, changed]
+    for cache in (local, cloud):
+        assert "Active locks: 2" in cache.read_text(encoding="utf-8")
+        os.utime(cache, (changed.timestamp(), changed.timestamp()))
+
+    write_at(601 + 1799)
+    assert _cache_as_of(cloud) == changed
+    cloud_heartbeat = write_at(601 + 1800)
+    assert _cache_as_of(cloud) == cloud_heartbeat
+
+
+@pytest.mark.parametrize("invalid", [True, False, None, "600", 600.0, 0, -1])
+def test_invalid_cache_refresh_seconds_fails_before_any_write(tmp_path, monkeypatch, capsys, invalid):
+    valid, invalid_target = tmp_path / "valid.md", tmp_path / "invalid.md"
+    config_path = tmp_path / "lock_roots.json"
+    config_path.write_text(json.dumps({"roots": [], "caches": [
+        {"path": str(valid)},
+        {"path": str(invalid_target), "refresh_seconds": invalid},
+    ]}), encoding="utf-8")
+    old = datetime(2026, 12, 1, 18, 33, 42, tzinfo=timezone.utc)
+    now = old + timedelta(seconds=1801)
+    for target in (valid, invalid_target):
+        target.write_text(lock_scan.render_cache([], old, f"LOCK-CACHE — {target.name}"), encoding="utf-8")
+        os.utime(target, (old.timestamp(), old.timestamp()))
+    _set_cache_clock(monkeypatch, now)
+    monkeypatch.setattr(sys, "argv", ["lock_scan.py", "--roots-file", str(config_path), "--write-cache"])
+
+    assert lock_scan.main() == 2
+    assert "caches[1].refresh_seconds" in capsys.readouterr().err
+    for target in (valid, invalid_target):
+        assert _cache_as_of(target) == old
+        assert target.stat().st_mtime == old.timestamp()

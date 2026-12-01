@@ -667,11 +667,16 @@ def write_if_changed(path: Path, text: str, refresh_seconds: int = CACHE_REFRESH
     return True
 
 
+class CacheConfigError(ValueError):
+    """Invalid cache configuration that must prevent publishing a heartbeat."""
+
+
 def write_caches(locks: list[dict], scanned_at: datetime, config: dict) -> list[tuple[Path, int]]:
     """Write cache file(s) as defined by the 'caches' key in lock_roots.json.
     Falls back to a single system-wide cache next to this script if not configured.
     Each cache entry may have an optional 'filter_prefix' to restrict which locks appear.
-    Returns list of (path, count) for each written cache."""
+    Each cache may set 'refresh_seconds' for unchanged content (default: 1800).
+    Returns list of (path, count) for each cache target processed."""
     results: list[tuple[Path, int]] = []
 
     cache_defs: list[dict] = config.get("caches", [])
@@ -685,7 +690,15 @@ def write_caches(locks: list[dict], scanned_at: datetime, config: dict) -> list[
         results.append((SYSTEM_CACHE_PATH, len(locks)))
         return results
 
-    for entry in cache_defs:
+    # Validate all overrides before any cache target can publish a fresh timestamp.
+    targets = []
+    for index, entry in enumerate(cache_defs):
+        refresh_seconds = entry.get("refresh_seconds", CACHE_REFRESH_SECONDS)
+        if type(refresh_seconds) is not int or refresh_seconds <= 0:
+            raise CacheConfigError(f"caches[{index}].refresh_seconds must be a positive integer")
+        targets.append((entry, refresh_seconds))
+
+    for entry, refresh_seconds in targets:
         cache_path = Path(entry["path"])
         title = entry.get("name", cache_path.name)
         prefix = entry.get("filter_prefix")
@@ -705,6 +718,7 @@ def write_caches(locks: list[dict], scanned_at: datetime, config: dict) -> list[
         write_if_changed(
             cache_path,
             render_cache(filtered, scanned_at, f"LOCK-CACHE — {title}"),
+            refresh_seconds=refresh_seconds,
         )
         results.append((cache_path, len(filtered)))
 
@@ -1186,8 +1200,12 @@ def main() -> int:
     locks = collect_locks(config, scanned_at, directories=walked_dirs)
 
     if args.write_cache:
-        written = write_caches(locks, scanned_at, config)
-        for path, count in written:
+        try:
+            caches = write_caches(locks, scanned_at, config)
+        except CacheConfigError as exc:
+            print(f"lock_scan --write-cache: {exc}", file=sys.stderr)
+            return 2
+        for path, count in caches:
             print(f"lock_scan --write-cache: {path} ({count} active lock(s))")
         twin = write_twin_index(config, directories=walked_dirs)
         if twin is not None:

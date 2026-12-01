@@ -1,5 +1,5 @@
 {
-  "_comment": "Configuration for system-wide lock scans (lock_scan.py, prune_stale_locks.py). Paths must be absolute. Scan depth limits guard against slow network/cloud filesystems: max_depth limits recursion from each root; skip_dirs are skipped (including their subtree). Roots with 'shallow: true' use shallow_depth instead (for very large trees).",
+  "_comment": "Configuration for system-wide lock scans (lock_scan.py, prune_stale_locks.py). Paths must be absolute. Scan depth limits guard against slow network/cloud filesystems: max_depth limits recursion from each root; skip_dirs are skipped (including their subtree). Roots with 'shallow: true' use shallow_depth instead (for very large trees). A caches entry may set refresh_seconds to a positive integer to refresh unchanged data earlier (default 1800 seconds). Changed lock data is written immediately.",
   "default_max_depth": 4,
   "shallow_depth": 2,
   "skip_dirs": [
