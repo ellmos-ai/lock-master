@@ -213,6 +213,90 @@ def test_lock_wird_auch_aus_einem_unterordner_gesehen():
         assert lock_utils.active_locks(twin), "Lock am Zwilling nicht gefunden"
 
 
+def test_native_repo_boundary_distinguishes_package_git_root_and_worktree(tmp_path, monkeypatch, capsys):
+    import lock_scan
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # The fixture has its own roots; the agent's enclosing scratch lock
+    # is outside both test trees and is not part of this fixture's evidence.
+    native_active_locks = lock_utils.active_locks_for_path
+    monkeypatch.setattr(lock_utils, "active_locks_for_path", lambda *args, **kwargs: [
+        hit for hit in native_active_locks(*args, **kwargs) if hit[3].is_relative_to(tmp_path)
+    ])
+    clone, mirror, cfg = _setup(tmp_path, with_lock=False)
+    package = clone / clone.name
+    package.mkdir()
+    scoped_file = package / "locked.py"
+    scoped_file.touch()
+    sibling = package / "sibling.py"
+    sibling.touch()
+
+    def git(directory, *args):
+        return subprocess.run(
+            ["git", "-C", str(directory), *args], check=True, capture_output=True,
+        )
+
+    git(clone, "init", "-q")
+    roots_file = tmp_path / "roots.json"
+    roots_file.write_text(json.dumps({
+        "roots": [{"path": str(tmp_path)}],
+        "twin_resolution": cfg,
+    }), encoding="utf-8")
+
+    assert lock_utils.twin_dirs_for_path(clone, cfg) == ([mirror], "ok")
+    assert lock_utils.twin_dirs_for_path(package, cfg) == (
+        [mirror, mirror / package.name], "ok")
+
+    scoped_lock = mirror / "LOCK.scoped.txt"
+    scoped_lock.write_text(
+        "owner: fixture\nexpires_after: 24h\npaths_version: 1\n"
+        f"protected_paths: {package.name}/{scoped_file.name}\n",
+        encoding="utf-8",
+    )
+
+    def scan_with_lock(target):
+        rc = lock_scan._check_dir(target, True, True, roots_file)
+        result = json.loads(capsys.readouterr().out)
+        assert rc == 1 and result["twin_status"] == "ok"
+        assert {(Path(hit["path"]), hit["from_twin"]) for hit in result["locks"]} == {(scoped_lock, True)}
+
+    def scan_clear(target):
+        rc = lock_scan._check_dir(target, True, True, roots_file)
+        result = json.loads(capsys.readouterr().out)
+        assert rc == 0 and result["twin_status"] == "ok" and not result["locks"]
+
+    scan_with_lock(scoped_file)
+    scan_clear(sibling)
+
+    git(clone, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-q", "--allow-empty", "-m", "fixture")
+    worktree = clone.parent / "temporary-worktree"
+    git(clone, "worktree", "add", "-q", "--detach", str(worktree))
+    assert (worktree / ".git").is_file()
+    worktree_file = worktree / package.name / scoped_file.name
+    worktree_file.parent.mkdir()
+    worktree_file.touch()
+    scan_with_lock(worktree_file)
+
+    # A real inner Git boundary does not inherit the outer twin; the stale
+    # name hint stays unresolved until the inner mapping is proved.
+    git(package, "init", "-q")
+    assert lock_utils.twin_dirs_for_path(package, cfg) == ([], "index-unresolved")
+    inner_mirror = mirror.parent / "inner"
+    inner_mirror.mkdir()
+    (inner_mirror / lock_utils.REPO_POINTER_NAME).write_text(
+        _pointer("inner", package), encoding="utf-8",
+    )
+    index_file = Path(cfg["index_path"])
+    index = json.loads(index_file.read_text(encoding="utf-8"))
+    index["by_repo_name"].pop(package.name)
+    index["by_clone_path"][lock_utils._path_key(package)] = [str(inner_mirror)]
+    index_file.write_text(json.dumps(index), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(package, cfg) == ([inner_mirror], "ok")
+    scan_clear(scoped_file)
+
+
 def test_klon_ordner_darf_anders_heissen_als_repo_name():
     """Der Klon auf der Platte traegt nicht zwingend den repo_name. Die
     Aufloesung ueber den DEKLARIERTEN Klonpfad muss trotzdem greifen -- sonst

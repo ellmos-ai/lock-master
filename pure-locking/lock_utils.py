@@ -61,6 +61,7 @@ import json
 import os
 import platform
 import re
+import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
@@ -1946,11 +1947,42 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
     by_name = index.get("by_repo_name", {})
     by_path = index.get("by_clone_path", {})
     unreadable = index.get("unreadable_pointers_by_dirname", {})
-    for ancestor in (resolved, *resolved.parents):
-        if not any(ancestor == r or r in ancestor.parents for r in clone_roots):
-            break
+    ancestors = tuple(ancestor for ancestor in (resolved, *resolved.parents)
+                      if any(ancestor == root or root in ancestor.parents for root in clone_roots))
+    git_root = None
+    for depth, ancestor in enumerate(ancestors):
+        try:
+            marker = (ancestor / ".git").lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return [], "index-unresolved"
+        try:
+            if (getattr(marker, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or not (stat.S_ISDIR(marker.st_mode) or stat.S_ISREG(marker.st_mode))
+                    or git_worktree_top_dir(ancestor) != ancestor):
+                return [], "index-unresolved"
+        except OSError:
+            return [], "index-unresolved"
+
+        # Package names can repeat the clone name. Only an observed Git root
+        # can consume the name index here. An explicit cached path below it
+        # contradicts the observed boundary and must keep the scan unresolved.
+        if depth:
+            children = {_path_key(child) for child in ancestors[:depth]}
+            no_mirror = (twin_config.get("no_mirror") or []) + (index.get("no_mirror") or [])
+            if (any(by_path.get(key) for key in children)
+                    or any(_path_key(Path(item.strip())) in children for item in no_mirror)):
+                return [], "index-unresolved"
+        git_root = ancestor
+        break
+
+    # Without a Git marker retain legacy mappings. A real nested repository
+    # never inherits the outer clone's twin through a name or absence hint.
+    for ancestor in (git_root,) if git_root is not None else ancestors:
         is_wt_container = (
-            ancestor.name.endswith("-worktrees")
+            git_root is None
+            and ancestor.name.endswith("-worktrees")
             and len(ancestor.name) > len("-worktrees")
             and (ancestor.parent / ancestor.name[:-len("-worktrees")]).is_dir()
         )
