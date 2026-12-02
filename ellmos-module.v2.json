@@ -22,6 +22,11 @@
     "cli",
     "workflow"
   ],
+  "ui": {
+    "surfaces": [
+      "/governance/sperren"
+    ]
+  },
   "state": {
     "ownership": "external",
     "location": "project"
