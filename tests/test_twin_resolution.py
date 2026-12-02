@@ -583,6 +583,35 @@ def test_build_twin_index_ignores_worktrees_and_clones_under_clone_roots(tmp_pat
     assert str(twin) in index["by_clone_path"].get(key, [])
 
 
+def test_onedrive_mirror_with_legacy_git_is_indexed(tmp_path):
+    """Ein OneDrive-Spiegel ausserhalb von clone_roots, der noch ein historisches
+    .git-Verzeichnis traegt (z. B. onedrive_git_repos.json / Research-Hybrid oder
+    noch nicht bereinigte Software-Spiegel), darf beim Indexbau NICHT uebersprungen
+    werden -- sonst faellt sein REPO.pointer.json aus dem Index und Locks am
+    OneDrive-Pfad bleiben vom Klon aus unsichtbar bzw. der Klon meldet UNKNOWN."""
+    repos_root = tmp_path / "repos"
+    onedrive_root = tmp_path / "onedrive"
+    clone = repos_root / "abc-hct"
+    twin = onedrive_root / "research" / "abc" / "_github" / "abc-hct"
+    clone.mkdir(parents=True)
+    (clone / ".git").mkdir()
+    twin.mkdir(parents=True)
+    (twin / ".git").mkdir()
+    (twin / lock_utils.REPO_POINTER_NAME).write_text(_pointer("abc-hct", clone), encoding="utf-8")
+    (twin.parent.parent / "LOCK.abc-run.txt").write_text("active parent lock\n", encoding="utf-8")
+
+    index_path = tmp_path / "TWIN-INDEX.json"
+    cfg = {"clone_roots": [str(repos_root)], "index_path": str(index_path)}
+    index = lock_utils.build_twin_index([clone, twin], cfg)
+    index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    assert str(clone) not in index["by_repo_name"].get("abc-hct", [])
+    assert str(twin) in index["by_repo_name"].get("abc-hct", [])
+    dirs, status = lock_utils.twin_dirs_for_path(clone, cfg)
+    assert status == "ok", status
+    assert [Path(d).resolve() for d in dirs] == [twin.resolve()], dirs
+
+
 
 # ---------------------------------------------------------------- Overlay-Zwilling (T-20261129-886198781)
 # Ein Spiegel darf per `overlays[]` ein zweites Repo additiv tragen

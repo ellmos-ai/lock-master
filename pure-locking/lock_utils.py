@@ -1765,15 +1765,22 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
 
     for d in directories:
         d = Path(d)
-        if _is_git_repo_or_worktree(d):
-            # A git clone or worktree is never a twin mirror in OneDrive!
-            continue
         if clone_roots and _is_under_clone_roots(d, clone_roots):
+            if _is_git_repo_or_worktree(d):
+                # A git clone or worktree under clone_roots is never a twin mirror in OneDrive!
+                continue
             pointer_test = read_repo_pointer(d)
             declared_clone = _pointer_clone_path(pointer_test) if pointer_test else None
             if declared_clone and _path_key(declared_clone) == _path_key(d):
                 continue
             if any(part in ("worktrees", ".worktrees") for part in d.parts):
+                continue
+        elif _is_git_repo_or_worktree(d):
+            if (d / ".git").is_file() or any(part in ("worktrees", ".worktrees") for part in d.parts):
+                continue
+            pointer_test = read_repo_pointer(d)
+            declared_clone = _pointer_clone_path(pointer_test) if pointer_test else None
+            if declared_clone is not None and _path_key(declared_clone) == _path_key(d):
                 continue
         try:
             if not (d / REPO_POINTER_NAME).is_file():
