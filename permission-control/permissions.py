@@ -7,8 +7,10 @@ Die Syntax ist an `.claude/settings.json` angelehnt (allow/deny/ask + Pattern
 wie `Bash(...)`, `Read(...)`, `mcp__vendor__tool`), aber agent-uebergreifend und
 ordner-bezogen (welche Projekte/Aktionen sind tabu), NICHT Claude-Code-spezifisch.
 
-Durchsetzung = freiwillige Konvention + GUI/Audit (analog LOCK*.txt). Diese Datei
-liefert nur die Parse-/Eval-Logik; kein Agent wird hierdurch technisch gezwungen.
+Durchsetzung: Mechanische PreToolUse-Durchsetzung erfolgt ueber den Adapter
+`permission-control/permissions_guard.py` (Exit 2 bei `deny` oder defekter
+Regeldatei, strukturierte `ask`-Rueckmeldung bei `ask`), ergaenzt durch GUI/Audit.
+Diese Datei liefert die reine Parse-/Eval-Logik fuer den Adapter und Tools.
 
 Schema (LOCK.permissions.json):
   {
