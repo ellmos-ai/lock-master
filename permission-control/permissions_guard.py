@@ -203,15 +203,17 @@ def evaluate_pretooluse_payload(
     return evaluate_path_permissions(agent, action, paths)
 
 
-def _read_stdin_payload() -> dict[str, Any]:
+def _read_stdin_payload() -> tuple[dict[str, Any] | None, str | None]:
     raw = sys.stdin.read()
     if not raw.strip():
-        return {}
+        return None, "fail_closed_empty_stdin_payload"
     try:
         data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        return {}
+    except json.JSONDecodeError as exc:
+        return None, f"fail_closed_invalid_stdin_json: {exc}"
+    if not isinstance(data, dict):
+        return None, f"fail_closed_stdin_payload_not_object: {type(data).__name__}"
+    return data, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,10 +234,18 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         result = evaluate_path_permissions(args.agent, args.action, [args.path])
     else:
-        payload = _read_stdin_payload()
-        if not payload:
-            return 0
-        result = evaluate_pretooluse_payload(payload, default_agent=args.agent)
+        payload, stdin_err = _read_stdin_payload()
+        if stdin_err is not None or payload is None:
+            result = {
+                "decision": "deny",
+                "agent": args.agent,
+                "action": "<invalid-stdin>",
+                "matched_file": "<stdin>",
+                "reason": stdin_err or "fail_closed_invalid_stdin_payload",
+                "checked_files": [],
+            }
+        else:
+            result = evaluate_pretooluse_payload(payload, default_agent=args.agent)
 
     decision = result["decision"]
     if args.as_json:

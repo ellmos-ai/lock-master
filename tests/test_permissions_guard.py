@@ -191,6 +191,22 @@ def test_ancestor_deny_cannot_be_bypassed_and_corrupt_file_fails_closed(tmp_path
     assert json.loads(res_corrupt.stdout)["decision"] == "deny"
 
 
+def test_hook_mode_invalid_or_non_dict_stdin_fails_closed() -> None:
+    for raw_stdin in ("{not valid json", '["list", "not", "dict"]', "42", "   "):
+        res = subprocess.run(
+            [sys.executable, str(GUARD_SCRIPT), "--agent", "claude", "--json"],
+            input=raw_stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        assert res.returncode == 2, f"Expected exit 2 for stdin={raw_stdin!r}, got {res.returncode}"
+        parsed = json.loads(res.stdout)
+        assert parsed["decision"] == "deny"
+        assert "fail_closed_" in parsed["reason"]
+
+
 def test_permissions_docstring_documents_mechanical_guard() -> None:
     doc = PERM_MODULE.read_text(encoding="utf-8")
     assert "permissions_guard.py" in doc
