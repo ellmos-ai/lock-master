@@ -12,6 +12,7 @@ Lauf:  PYTHONIOENCODING=utf-8 python test_twin_resolution.py
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -625,25 +626,35 @@ def _overlay_setup(tmp_path, overlays):
     mirror = tmp_path / "onedrive" / "base-mirror"
     base_clone = repos_root / "base-repo"
     overlay_clone = repos_root / "overlay-repo"
-    for d in (base_clone, overlay_clone, mirror):
+    for d in (base_clone, mirror):
         d.mkdir(parents=True)
+    _git_clone_fixture(overlay_clone, _OVERLAY_OK["repo"])
     pointer = json.loads(_pointer("base-repo", base_clone))
     if overlays is not None:
         pointer["overlays"] = overlays
     (mirror / lock_utils.REPO_POINTER_NAME).write_text(json.dumps(pointer), encoding="utf-8")
     index_path = tmp_path / "TWIN-INDEX.json"
-    cfg = {"clone_roots": [str(repos_root)], "index_path": str(index_path)}
+    manifest = mirror.parent / ".SYNC" / "active" / "repos.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({
+        "schema": "repos-manifest-v1", "slot": "active", "host": lock_utils.platform.node(),
+        "repos": [{"name": overlay_clone.name, "origin": _OVERLAY_OK["repo"], "path": str(overlay_clone)}],
+    }), encoding="utf-8")
+    cfg = {"clone_roots": [str(repos_root)], "index_path": str(index_path), "slot_manifests": [str(manifest)],
+           "slot_manifest_repo_ids": ["fixture/unrelated-base-selection"]}
     index_path.write_text(json.dumps(lock_utils.build_twin_index([mirror], cfg)), encoding="utf-8")
     return base_clone, overlay_clone, mirror, cfg
 
 
-_OVERLAY_OK = {"repo_id": "ellmos-ai/overlay-repo", "rule": "source-minus-base"}
+_OVERLAY_OK = {"repo_id": "fixture/overlay-repo", "repo": "https://github.example/fixture/overlay-repo.git",
+               "branch": "main", "rule": "source-minus-base"}
 
 
 def test_overlay_clone_resolves_to_the_mirror_and_sees_its_lock(tmp_path):
     base_clone, overlay_clone, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
     (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
     (overlay_clone / "sub").mkdir()
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([base_clone, overlay_clone], "ok")
     for target in (overlay_clone, overlay_clone / "sub"):
         dirs, status = lock_utils.twin_dirs_for_path(target, cfg)
         assert status == "ok", status
@@ -667,9 +678,11 @@ def test_overlay_without_or_with_broken_overlays_stays_unmapped(tmp_path):
     for i, overlays in enumerate(broken):
         sub = tmp_path / f"case{i}"
         sub.mkdir()
-        _, overlay_clone, mirror, cfg = _overlay_setup(sub, overlays)
+        base, overlay_clone, mirror, cfg = _overlay_setup(sub, overlays)
         (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
         assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unmapped"), overlays
+        expected = "ok" if overlays is None or overlays == [] else "pointer-unresolved"
+        assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([base], expected), overlays
 
 
 def test_overlay_name_does_not_make_a_foreign_hit_acceptable(tmp_path):
@@ -686,7 +699,7 @@ def test_overlay_name_does_not_make_a_foreign_hit_acceptable(tmp_path):
 
 
 def test_overlay_check_dir_end_to_end(tmp_path):
-    _, overlay_clone, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    base, overlay, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
     roots = tmp_path / "lock_roots.json"
     roots.write_text(json.dumps({
         "default_max_depth": 4, "shallow_depth": 2, "skip_dirs": [],
@@ -694,17 +707,415 @@ def test_overlay_check_dir_end_to_end(tmp_path):
         "twin_resolution": cfg,
     }), encoding="utf-8")
 
-    def check_dir():
+    def check_dir(target):
         res = subprocess.run(
-            [sys.executable, str(CODE_DIR / "lock_scan.py"), "--check-dir", str(overlay_clone),
-             "--roots-file", str(roots), "--json"], capture_output=True, text=True)
+            [sys.executable, "-B", str(CODE_DIR / "lock_scan.py"), "--check-dir", str(target),
+             "--roots-file", str(roots), "--json"], capture_output=True, text=True, encoding="utf-8", check=False)
         return res.returncode, json.loads(res.stdout)
 
-    rc, payload = check_dir()
+    rc, payload = check_dir(overlay)
     assert rc == 0 and payload["twin_status"] == "ok", (rc, payload)
     (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
-    rc, payload = check_dir()
-    assert rc == 1 and payload["locks"], (rc, payload)
+    rc, payload = check_dir(overlay)
+    assert rc == 1 and any(lock["from_twin"] for lock in payload["locks"]), (rc, payload)
+    (mirror / "LOCK.user.txt").unlink()
+
+    sub = mirror / "dir"
+    sub.mkdir()
+    base_lock = base / "LOCK.base.txt"
+    overlay_lock = overlay / "LOCK.overlay.txt"
+    for owner_root, scope in ((base, "base"), (overlay, "overlay")):
+        subprocess.run(
+            [sys.executable, "-B", str(CODE_DIR / "lock_create.py"), str(owner_root),
+             "--scope", scope, "--owner", "fixture", "--path", f"dir/{scope}.txt", "--no-contest"],
+            capture_output=True, check=True,
+        )
+    for name in ("base.txt", "overlay.txt", "sibling.txt"):
+        (sub / name).write_text("fixture\n", encoding="utf-8")
+    rc, payload = check_dir(sub)
+    assert rc == 1 and {Path(lock["path"]) for lock in payload["locks"]} == {base_lock, overlay_lock}
+    for target, lock in ((sub / "base.txt", base_lock), (sub / "overlay.txt", overlay_lock)):
+        rc, payload = check_dir(target)
+        assert rc == 1 and {Path(hit["path"]) for hit in payload["locks"]} == {lock}, (rc, payload)
+    rc, payload = check_dir(sub / "sibling.txt")
+    assert rc == 0 and not payload["locks"], (rc, payload)
+
+
+def _overlay_inventory(cfg):
+    manifest = Path(cfg["slot_manifests"][0])
+    return manifest, json.loads(manifest.read_text(encoding="utf-8"))
+
+
+def test_overlay_accepts_direct_and_one_hop_verified_physical_clones(tmp_path):
+    base, direct, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    borrower = _git_clone_fixture(direct.parent / "review", str(direct))
+    second_direct = _git_clone_fixture(direct.parent / "other-checkout", "git@github.example:fixture/overlay-repo.git")
+    manifest, data = _overlay_inventory(cfg)
+    data["repos"].extend([
+        {"name": borrower.name, "origin": str(direct), "path": str(borrower)},
+        {"name": second_direct.name, "origin": _OVERLAY_OK["repo"], "path": str(second_direct)},
+    ])
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    index = _write_slot_index(mirror, cfg)
+    twins, status = lock_utils.twin_dirs_for_path(mirror, cfg)
+    assert status == "ok" and set(twins) == {base, direct, borrower, second_direct}
+    for path in (direct, borrower, second_direct):
+        assert index["by_clone_path"][lock_utils._path_key(path)] == [str(mirror)]
+        assert lock_utils.twin_dirs_for_path(path, cfg) == ([mirror], "ok")
+
+    foreign = _git_clone_fixture(direct.parent / "foreign" / direct.name, "https://other.example/fixture/overlay-repo.git")
+    # An older host index may still contain name hints. They cannot prove an overlay binding.
+    index["by_repo_name"][foreign.name] = [str(mirror)]
+    Path(cfg["index_path"]).write_text(json.dumps(index), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(foreign, cfg) == ([], "index-unresolved")
+
+
+def test_overlay_unproved_inventory_or_origin_never_returns_ok(tmp_path):
+    base, direct, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    borrower = _git_clone_fixture(direct.parent / "review", str(direct))
+    nested = _git_clone_fixture(direct.parent / "nested", str(borrower))
+    manifest, data = _overlay_inventory(cfg)
+    direct_row = data["repos"][0]
+    alias = {"name": borrower.name, "origin": str(direct), "path": str(borrower)}
+    cases = (
+        {**data, "host": "OTHER-HOST"},
+        {**data, "repos": [alias]},
+        {**data, "repos": [direct_row, {**alias, "path": str(direct.parent / "missing")}]},
+        {**data, "repos": [direct_row, {**alias, "path": str(nested)}]},
+        {**data, "repos": [direct_row, alias, {"name": nested.name, "origin": str(borrower), "path": str(nested)}]},
+        {**data, "repos": [direct_row, {**direct_row, "origin": "https://other.example/fixture/overlay-repo.git"}]},
+        {**data, "repos": [direct_row, {**alias, "no_mirror": True}]},
+    )
+    for invalid in cases:
+        manifest.write_text(json.dumps(invalid), encoding="utf-8")
+        assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([base], "pointer-unresolved"), invalid
+        _write_slot_index(mirror, cfg)
+        for path in (direct, borrower, nested):
+            assert lock_utils.twin_dirs_for_path(path, cfg)[1] != "ok"
+    without_config = {key: value for key, value in cfg.items() if key != "slot_manifests"}
+    assert lock_utils.twin_dirs_for_path(mirror, without_config) == ([base], "pointer-unresolved")
+
+
+_SLOT_REMOTE = "https://github.example/org/public.git"
+
+
+def _git_clone_fixture(path, origin):
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run(["git", "-C", str(path), "config", "--local", "--add", "remote.origin.url", origin], check=True)
+    return path
+
+
+def _slot_status_fixture(tmp_path, monkeypatch):
+    monkeypatch.setattr(lock_utils.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(lock_utils.platform, "node", lambda: "HOST-LAPTOP")
+    monkeypatch.setenv("COMPUTERNAME", "HOST-LAPTOP")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    host_root = tmp_path / "laptop" / "clones"
+    clone = _git_clone_fixture(host_root / "local-public", "git@github.example:org/public.git")
+    default = host_root / "public"
+    default.mkdir()
+    mirror = tmp_path / "onedrive" / "shared"
+    mirror.mkdir(parents=True)
+    (mirror / "LOCK.user.txt").write_text("Fixture mirror lock\n", encoding="utf-8")
+    pointer = {
+        "schema": "ellmos-repo-pointer-v1", "repo_id": "org/public", "remote": _SLOT_REMOTE,
+        "local_locator": {"slot_manifest": ".SYNC/{slot}/repos.json", "repo_name": "public",
+                          "windows_default": str(default)},
+    }
+    pointer_file = mirror / lock_utils.REPO_POINTER_NAME
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    laptop_file = mirror.parent / ".SYNC" / "laptop" / "repos.json"
+    workstation_file = mirror.parent / ".SYNC" / "workstation" / "repos.json"
+    workstation_root = tmp_path / "workstation" / "clones"
+    workstation_clone = _git_clone_fixture(workstation_root / "public", _SLOT_REMOTE)
+    provenance = _git_clone_fixture(workstation_root / "local-public", "https://github.example/org/provenance.git")
+    for file, hostname, repos in (
+        (laptop_file, "HOST-LAPTOP", [{"name": "local-public", "path": str(clone), "origin": _SLOT_REMOTE}]),
+        (workstation_file, "HOST-WORKSTATION", [
+            {"name": "local-public", "path": str(provenance), "origin": "https://github.example/org/provenance.git"},
+            {"name": "public", "path": str(workstation_clone), "origin": _SLOT_REMOTE},
+        ]),
+    ):
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({"schema": "repos-manifest-v1", "host": hostname,
+                                    "slot": file.parent.name, "repos": repos}), encoding="utf-8")
+    cfg = {"clone_roots": [str(host_root), str(workstation_root)], "index_path": str(tmp_path / "index.json"),
+           "slot_manifests": [str(laptop_file), str(workstation_file)]}
+    return clone, default, workstation_clone, provenance, mirror, pointer_file, laptop_file, cfg
+
+
+def _write_slot_index(mirror, cfg):
+    index = lock_utils.build_twin_index([mirror], cfg)
+    Path(cfg["index_path"]).write_text(json.dumps(index), encoding="utf-8")
+    return index
+
+
+def test_active_windows_slot_binds_alias_and_workstation_exact_name_both_directions(tmp_path, monkeypatch):
+    clone, default, workstation, provenance, mirror, _, _, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    for host, actual, foreign in (("HOST-LAPTOP", clone, workstation), ("HOST-WORKSTATION", workstation, clone)):
+        monkeypatch.setattr(lock_utils.platform, "node", lambda host=host: host)
+        monkeypatch.setenv("COMPUTERNAME", host)
+        index = _write_slot_index(mirror, cfg)
+        assert index["by_clone_path"] == {lock_utils._path_key(actual): [str(mirror)]}
+        assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([actual], "ok")
+        twins, status = lock_utils.twin_dirs_for_path(actual, cfg)
+        assert (twins, status) == ([mirror], "ok")
+        assert lock_utils.active_locks(twins[0])
+        for other in (foreign, default, provenance):
+            assert lock_utils.twin_dirs_for_path(other, cfg)[1] != "ok"
+
+
+def test_slot_inventory_does_not_fall_back_for_ambiguous_or_unverified_data(tmp_path, monkeypatch):
+    clone, default, _, _, mirror, pointer_file, manifest, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    good = json.loads(manifest.read_text(encoding="utf-8"))
+    entries = good["repos"]
+    cases = (
+        {**good, "host": "HOST-OTHER"},
+        {**good, "slot": "workstation"},
+        {**good, "schema": "invented"},
+        {**good, "repos": entries + [entries[0]]},
+        {**good, "repos": entries + [{"name": "public", "path": str(default), "origin": "https://github.example/other/public.git"}]},
+        {**good, "repos": [{**entries[0], "origin": "https://elsewhere.example/org/public.git"}]},
+        {**good, "repos": [{**entries[0], "path": str(default)}]},
+        {**good, "repos": [{**entries[0], "path": str(clone.parent / ".." / "clones" / clone.name)}]},
+    )
+    for value in cases:
+        manifest.write_text(json.dumps(value), encoding="utf-8")
+        assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([], "pointer-unresolved"), value
+        index = _write_slot_index(mirror, cfg)
+        assert not index["by_clone_path"] and not index["by_repo_name"]
+        assert lock_utils.twin_dirs_for_path(clone, cfg)[1] != "ok"
+    manifest.write_text(json.dumps(good), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([clone], "ok")
+    another = manifest.parent.parent / "duplicate" / "repos.json"
+    another.parent.mkdir()
+    duplicate = {**good, "slot": "duplicate"}
+    another.write_text(json.dumps(duplicate), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(mirror, {**cfg, "slot_manifests": [*cfg["slot_manifests"], str(another)]})[1] == "pointer-unresolved"
+    unreadable = manifest.parent.parent / "unreadable" / "repos.json"
+    unreadable.parent.mkdir()
+    assert lock_utils.twin_dirs_for_path(mirror, {**cfg, "slot_manifests": [str(manifest), str(unreadable)]})[1] == "pointer-unresolved"
+    monkeypatch.setenv("COMPUTERNAME", "HOST-WORKSTATION")
+    assert lock_utils.twin_dirs_for_path(mirror, cfg)[1] == "pointer-unresolved"
+    monkeypatch.setenv("COMPUTERNAME", "HOST-LAPTOP")
+    assert lock_utils.twin_dirs_for_path(mirror, {**cfg, "clone_roots": []})[1] == "pointer-unresolved"
+    pointer = json.loads(pointer_file.read_text(encoding="utf-8"))
+    pointer["local_locator"]["slot_manifest"] = ".SYNC/workstation/repos.json"
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(mirror, cfg)[1] == "pointer-unresolved"
+    assert lock_utils.twin_dirs_for_path(mirror, {key: value for key, value in cfg.items() if key != "slot_manifests"}) == ([default], "ok")
+    del pointer["local_locator"]["slot_manifest"]
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([default], "ok")
+
+
+def test_slot_reverse_rechecks_actual_origin_after_index_was_built(tmp_path, monkeypatch):
+    clone, _, _, _, mirror, _, _, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    _write_slot_index(mirror, cfg)
+    subprocess.run(["git", "-C", str(clone), "config", "--local", "--add", "remote.origin.url", _SLOT_REMOTE], check=True)
+    assert lock_utils.twin_dirs_for_path(mirror, cfg)[1] == "pointer-unresolved"
+    assert lock_utils.twin_dirs_for_path(clone, cfg)[1] == "index-unresolved"
+    subprocess.run(["git", "-C", str(clone), "config", "--local", "--replace-all", "remote.origin.url",
+                    "https://github.example/another/org/public.git"], check=True)
+    assert lock_utils.twin_dirs_for_path(mirror, cfg)[1] == "pointer-unresolved"
+    assert lock_utils.twin_dirs_for_path(clone, cfg)[1] == "index-unresolved"
+
+
+def test_slot_rejects_origin_that_no_longer_names_the_expected_repository(tmp_path, monkeypatch):
+    clone, _, _, _, mirror, _, _, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    _write_slot_index(mirror, cfg)
+    subprocess.run(["git", "-C", str(clone), "config", "--local", "--add",
+                    "url.https://github.example/other/.insteadOf", "git@github.example:org/"], check=True)
+    assert lock_utils.twin_dirs_for_path(mirror, cfg)[1] == "pointer-unresolved"
+    assert lock_utils.twin_dirs_for_path(clone, cfg)[1] == "index-unresolved"
+
+def test_slot_repo_filter_preserves_unselected_defaults_in_both_directions(tmp_path, monkeypatch):
+    clone, default, _, _, mirror, pointer_file, _, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    cfg["slot_manifest_repo_ids"] = ["org/public"]
+    selected_index = _write_slot_index(mirror, cfg)
+    assert selected_index["by_clone_path"] == {lock_utils._path_key(clone): [str(mirror)]}
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([clone], "ok")
+    assert lock_utils.twin_dirs_for_path(clone, cfg) == ([mirror], "ok")
+
+    pointer = json.loads(pointer_file.read_text(encoding="utf-8"))
+    pointer["repo_id"] = "org/unselected"
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([], "pointer-unresolved")
+    assert not _write_slot_index(mirror, cfg)["by_clone_path"]
+
+    pointer["remote"] = "https://github.example/org/unselected.git"
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    # The unselected pointer must not read the opted-in project's inventory.
+    cfg["slot_manifests"] = [str(tmp_path / "missing" / "repos.json")]
+    unselected_index = _write_slot_index(mirror, cfg)
+    assert unselected_index["by_clone_path"] == {lock_utils._path_key(default): [str(mirror)]}
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([default], "ok")
+    assert lock_utils.twin_dirs_for_path(default, cfg) == ([mirror], "ok")
+
+
+def test_invalid_slot_repo_filter_denies_resolution_without_default_fallback(tmp_path, monkeypatch):
+    clone, default, _, _, mirror, _, _, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    for invalid in (None, {}, "org/public", [], [False], ["org/../public"], ["org/public "],
+                    ["org/public", "org/public"]):
+        broken = {**cfg, "slot_manifest_repo_ids": invalid}
+        assert lock_utils.twin_dirs_for_path(mirror, broken) == ([], "pointer-unresolved"), invalid
+        index = _write_slot_index(mirror, broken)
+        assert not index["by_clone_path"] and not index["by_repo_name"]
+        for path in (clone, default):
+            assert lock_utils.twin_dirs_for_path(path, broken)[1] != "ok"
+
+
+def test_stale_no_mirror_cannot_hide_new_slot_alias_before_index_rebuild(tmp_path, monkeypatch):
+    clone, _, _, _, mirror, _, manifest, cfg = _slot_status_fixture(tmp_path, monkeypatch)
+    outside = _git_clone_fixture(clone.parent / "standalone", "https://github.example/org/standalone.git")
+    cfg["slot_manifest_repo_ids"] = ["org/public"]
+    cfg["no_mirror"] = [str(outside)]  # Current independent standalone configuration.
+    old_index = lock_utils.build_twin_index([], {**cfg, "no_mirror": [str(clone), str(outside)]})
+    Path(cfg["index_path"]).write_text(json.dumps(old_index), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([clone], "ok")
+    assert lock_utils.twin_dirs_for_path(clone, cfg) == ([], "index-unresolved")
+    assert lock_utils.twin_dirs_for_path(outside, cfg) == ([], "ok")
+
+    without_inventory = {**cfg, "slot_manifests": [str(manifest.with_name("missing.json"))]}
+    assert lock_utils.twin_dirs_for_path(clone, without_inventory) == ([], "index-unresolved")
+    assert lock_utils.twin_dirs_for_path(outside, without_inventory) == ([], "ok")
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    wrong_path = {**data, "repos": [{**data["repos"][0], "path": str(outside)}]}
+    manifest.write_text(json.dumps(wrong_path), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(outside, cfg) == ([], "index-unresolved")
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    _write_slot_index(mirror, {**cfg, "no_mirror": [str(clone), str(outside)]})
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([clone], "ok")
+    assert lock_utils.twin_dirs_for_path(clone, cfg) == ([mirror], "ok")
+    assert lock_utils.active_locks(mirror)
+    assert lock_utils.twin_dirs_for_path(outside, cfg) == ([], "ok")
+
+
+def test_old_native_no_mirror_index_needs_current_overlay_absence_evidence(tmp_path):
+    _, direct, mirror, cfg = _overlay_setup(tmp_path, None)
+    alias = _git_clone_fixture(direct.parent / "direct-review", _OVERLAY_OK["repo"])
+    local = _git_clone_fixture(direct.parent / "local-review", str(direct))
+    standalone = _git_clone_fixture(direct.parent / "standalone", "https://github.example/fixture/standalone.git")
+    manifest, data = _overlay_inventory(cfg)
+    data["repos"].extend([
+        {"name": alias.name, "origin": _OVERLAY_OK["repo"], "path": str(alias)},
+        {"name": local.name, "origin": str(direct), "path": str(local)},
+        {"name": standalone.name, "origin": "https://github.example/fixture/standalone.git", "path": str(standalone)},
+    ])
+    for row in data["repos"]:
+        row["no_mirror"] = True
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    cfg["no_mirror_manifests"] = [str(manifest)]
+    index = _write_slot_index(mirror, cfg)
+    assert all(lock_utils._path_key(path) in index["no_mirror"] for path in (direct, alias, local))
+    for path in (direct, alias, standalone):
+        assert lock_utils.twin_dirs_for_path(path, cfg) == ([], "ok")
+
+    overlay_pointer = mirror / lock_utils.REPO_POINTER_NAME
+    pointer = json.loads(overlay_pointer.read_text(encoding="utf-8"))
+    pointer["overlays"] = [_OVERLAY_OK]
+    overlay_pointer.write_text(json.dumps(pointer), encoding="utf-8")
+    for row in data["repos"][:3]:
+        del row["no_mirror"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    for selector in (cfg["slot_manifest_repo_ids"], [_OVERLAY_OK["repo_id"]]):
+        selected = {**cfg, "slot_manifest_repo_ids": selector}
+        for path in (direct, alias, local):
+            assert lock_utils.twin_dirs_for_path(path, selected) == ([], "index-unresolved")
+    assert lock_utils.twin_dirs_for_path(standalone, cfg) == ([], "ok")
+
+    standalone_row = data["repos"][-1]
+    standalone_row["mirror"] = True
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(standalone, cfg) == ([], "index-unresolved")
+    del standalone_row["mirror"]
+    standby_origin = standalone_row["origin"]
+    standalone_row["origin"] = "https://github.example/other/standalone.git"
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(standalone, cfg) == ([], "index-unresolved")
+    standalone_row["origin"] = standby_origin
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    legacy = {key: value for key, value in cfg.items() if key != "slot_manifests"}
+    assert lock_utils.twin_dirs_for_path(direct, legacy) == ([], "ok")
+    fresh = _write_slot_index(mirror, cfg)
+    for path in (direct, alias, local):
+        assert fresh["by_clone_path"][lock_utils._path_key(path)] == [str(mirror)]
+        assert lock_utils.twin_dirs_for_path(path, cfg) == ([mirror], "ok")
+
+
+def _check_overlay_declaration_conflicts_with_no_mirror(tmp_path, explicit):
+    base, direct, mirror, cfg = _overlay_setup(tmp_path, None)
+    manifest, data = _overlay_inventory(cfg)
+    if explicit:
+        cfg["no_mirror"] = [str(direct)]
+    else:
+        data["repos"][0]["no_mirror"] = True
+        cfg["no_mirror_manifests"] = [str(manifest)]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    old_index = _write_slot_index(mirror, cfg)
+    assert lock_utils._path_key(base) in old_index["by_clone_path"]
+    assert lock_utils._path_key(direct) not in old_index["by_clone_path"]
+    assert lock_utils.twin_dirs_for_path(direct, cfg) == ([], "ok")
+
+    overlay_pointer = mirror / lock_utils.REPO_POINTER_NAME
+    pointer = json.loads(overlay_pointer.read_text(encoding="utf-8"))
+    pointer["overlays"] = [_OVERLAY_OK]
+    overlay_pointer.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(direct, cfg) == ([], "index-unresolved")
+    legacy = {key: value for key, value in cfg.items() if key != "slot_manifests"}
+    assert lock_utils.twin_dirs_for_path(direct, legacy) == ([], "ok")
+
+    # The same basename on a different remote host does not contradict a standalone claim.
+    pointer["overlays"] = [{**_OVERLAY_OK, "repo": "https://elsewhere.example/fixture/overlay-repo.git"}]
+    overlay_pointer.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(direct, cfg) == ([], "ok")
+    pointer["overlays"][0].pop("repo")
+    overlay_pointer.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(direct, cfg) == ([], "index-unresolved")
+    overlay_pointer.unlink()
+    assert lock_utils.twin_dirs_for_path(direct, cfg) == ([], "index-unresolved")
+
+    pointer["overlays"] = [_OVERLAY_OK]
+    overlay_pointer.write_text(json.dumps(pointer), encoding="utf-8")
+    if explicit:
+        del cfg["no_mirror"]
+    else:
+        del data["repos"][0]["no_mirror"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    _write_slot_index(mirror, cfg)
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([base, direct], "ok")
+    assert lock_utils.twin_dirs_for_path(direct, cfg) == ([mirror], "ok")
+
+
+def test_active_overlay_overrides_conflicting_current_slot_no_mirror(tmp_path):
+    _check_overlay_declaration_conflicts_with_no_mirror(tmp_path, explicit=False)
+
+
+def test_active_overlay_overrides_conflicting_current_config_no_mirror(tmp_path):
+    _check_overlay_declaration_conflicts_with_no_mirror(tmp_path, explicit=True)
+
+
+def test_overlay_conflict_recheck_uses_verified_one_hop_identity(tmp_path):
+    _, donor, mirror, cfg = _overlay_setup(tmp_path, [_OVERLAY_OK])
+    borrower = _git_clone_fixture(donor.parent / "review", str(donor))
+    manifest, data = _overlay_inventory(cfg)
+    data["repos"].append({"name": borrower.name, "origin": str(donor), "path": str(borrower),
+                          "no_mirror": True})
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    mirrors = {str(mirror)}
+    assert not lock_utils._PointerCloneResolver(cfg).no_overlay_conflict(borrower, mirrors)
+    pointer_file = mirror / lock_utils.REPO_POINTER_NAME
+    pointer = json.loads(pointer_file.read_text(encoding="utf-8"))
+    pointer["overlays"] = [{**_OVERLAY_OK, "repo": "https://elsewhere.example/fixture/overlay-repo.git"}]
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    assert lock_utils._PointerCloneResolver(cfg).no_overlay_conflict(borrower, mirrors)
+    del data["repos"][0]  # Removing the direct donor evidence prevents clearing this identity.
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    assert not lock_utils._PointerCloneResolver(cfg).no_overlay_conflict(borrower, mirrors)
 
 
 if __name__ == "__main__":

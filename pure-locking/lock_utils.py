@@ -63,6 +63,7 @@ import platform
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 from pathlib import Path
 
 # Current lock files: LOCK.txt, LOCK.<scope>.txt, LOCK.team.<host>.txt,
@@ -1441,24 +1442,25 @@ def _pointer_repo_name(pointer: dict) -> str | None:
     return clone.name if clone else None
 
 
-def _pointer_overlay_names(pointer: dict | None) -> set[str]:
-    """Lower-cased repo names of the `overlays[]` a mirror pointer declares.
-
-    A mirror may carry a second repository additively (REPO-POINTER-SCHEMA.md,
-    `overlays[]`); that repository's clone then has the mirror as its twin. Only
-    entries that name a `repo_id` count; anything malformed is skipped, so a
-    broken `overlays[]` can never CREATE a twin -- the clone stays unmapped."""
-    entries = pointer.get("overlays") if isinstance(pointer, dict) else None
-    if not isinstance(entries, list):
-        return set()
-    names: set[str] = set()
-    for entry in entries:
-        raw = entry.get("repo_id") if isinstance(entry, dict) else None
-        if isinstance(raw, str):
-            tail = raw.strip().rstrip("/").split("/")[-1]
-            if tail:
-                names.add(tail.lower())
-    return names
+def _overlay_remotes(pointer: dict) -> tuple[tuple[str, str], ...] | None:
+    """Return exact declared overlay identities, or None for an incomplete declaration."""
+    overlays = pointer.get("overlays", [])
+    if not isinstance(overlays, list):
+        return None
+    origins = []
+    for overlay in overlays:
+        if not isinstance(overlay, dict):
+            return None
+        origin = _remote_identity(overlay.get("repo"))
+        branch = overlay.get("branch")
+        if (origin is None or overlay.get("repo_id") != origin[1]
+                or not isinstance(branch, str) or not branch.strip() or branch.strip() != branch
+                or overlay.get("rule") != "source-minus-base"):
+            return None
+        origins.append(origin)
+    if len({origin[1] for origin in origins}) != len(origins):
+        return None
+    return tuple(origins)
 
 
 def _path_key(p: Path) -> str:
@@ -1500,6 +1502,345 @@ def _is_git_repo_or_worktree(d: Path) -> bool:
         return False
 
 
+_SLOT_LOCATOR = ".SYNC/{slot}/repos.json"
+_SLOT_REPO_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+")
+_REMOTE_PATTERN = re.compile(
+    r"(?:https://(?P<https>[A-Za-z0-9.-]+)(?::443)?/|"
+    r"ssh://git@(?P<ssh>[A-Za-z0-9.-]+)(?::22)?/|git@(?P<scp>[A-Za-z0-9.-]+):)"
+    r"(?P<namespace>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)/?"
+)
+
+
+def _valid_slot_repo_id(value: object) -> bool:
+    return (isinstance(value, str) and _SLOT_REPO_ID_PATTERN.fullmatch(value) is not None
+            and all(part not in (".", "..") for part in value.split("/")))
+
+
+def _remote_identity(value: object) -> tuple[str, str] | None:
+    match = _REMOTE_PATTERN.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    host = match["https"] or match["ssh"] or match["scp"]
+    namespace = match["namespace"].removesuffix(".git")
+    if any(part in ("", ".", "..") for part in namespace.split("/")):
+        return None
+    return host.casefold(), namespace
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate inventory key")
+        result[key] = value
+    return result
+
+
+def _physical_clone_urls(path: Path) -> tuple[str, str] | None:
+    """Read only the clone's actual origin, without Git env/config redirects or network."""
+    metadata = path / ".git"
+    config = metadata / "config"
+    if not metadata.is_dir() or not config.is_file():
+        return None
+    if metadata.resolve(strict=True) != metadata or config.resolve(strict=True) != config:
+        return None
+    git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def read_urls(*args: str) -> list[str]:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(path), *args],
+            env=git_env, capture_output=True, encoding="utf-8", timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True,
+        )
+        return result.stdout.splitlines()
+
+    urls = read_urls("config", "--local", "--no-includes", "--get-all", "remote.origin.url")
+    effective = read_urls("remote", "get-url", "--all", "origin")
+    if len(urls) != 1 or len(effective) != 1:
+        return None
+    return urls[0], effective[0]
+
+
+def _physical_clone_origin(path: Path) -> tuple[str, str] | None:
+    urls = _physical_clone_urls(path)
+    if urls is None:
+        return None
+    configured, effective = map(_remote_identity, urls)
+    return configured if configured == effective else None
+
+
+class _PointerCloneResolver:
+    """Resolve Windows slot-backed pointers when explicitly enabled in twin_resolution.
+
+    `slot_manifests` lists absolute `.SYNC/<slot>/repos.json` inventory paths.
+    It is separate from no_mirror_manifests. Each resolution or index build reads
+    it at most once and trusts exactly one matching host/slot inventory.
+    """
+
+    def __init__(self, config: dict | None) -> None:
+        self.config = config or {}
+
+    @cached_property
+    def enabled(self) -> bool:
+        return platform.system().casefold() == "windows" and "slot_manifests" in self.config
+
+    @cached_property
+    def repo_filter(self) -> frozenset[str] | None:
+        # None is unrestricted; an empty set means the explicit filter is invalid.
+        if "slot_manifest_repo_ids" not in self.config:
+            return None
+        values = self.config["slot_manifest_repo_ids"]
+        if (not isinstance(values, list) or not values
+                or not all(_valid_slot_repo_id(value) for value in values)
+                or len(set(values)) != len(values)):
+            return frozenset()
+        return frozenset(values)
+
+    def uses_slot(self, pointer: dict) -> bool:
+        if (not self.enabled or pointer.get("schema") != "ellmos-repo-pointer-v1"
+                or "slot_manifest" not in (pointer.get("local_locator") or {})):
+            return False
+        repo_id = pointer.get("repo_id")
+        selected = self.repo_filter
+        if not selected or not _valid_slot_repo_id(repo_id) or repo_id in selected:
+            return True
+        origin = _remote_identity(pointer.get("remote"))
+        # A conflicting ID cannot let a selected remote fall back to a default.
+        return origin is not None and origin[1] in selected
+
+    def may_have_slot_mirror(self, clone: Path) -> bool:
+        """Whether an old no-mirror fact could hide a slot-backed mirror for this clone."""
+        if not self.enabled:
+            return False
+        if not self.repo_filter:
+            return True
+        clone_key = _path_key(clone)
+        try:
+            for row in self.entries or []:
+                raw_path = row.get("path")
+                if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+                    continue
+                if _path_key(Path(raw_path)) == clone_key:
+                    origin = _remote_identity(row.get("origin"))
+                    if origin is None or origin[1] in self.repo_filter:
+                        return True
+            actual = _physical_clone_origin(clone)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return True
+        # A known outside-scope origin still honours an explicit no-mirror fact.
+        return actual is None or actual[1] in self.repo_filter
+
+    def _checkout_overlay_identity(self, clone: Path) -> tuple[str, str] | None:
+        urls = _physical_clone_urls(clone)
+        if urls is None:
+            return None
+        direct, effective = map(_remote_identity, urls)
+        if direct is not None or effective is not None:
+            return direct if direct == effective else None
+
+        donor, effective_path = map(Path, urls)
+        if (not donor.is_absolute() or donor != effective_path or donor == clone
+                or donor.resolve(strict=True) != donor):
+            return None
+        borrower_rows, donor_rows = [], []
+        clone_key, donor_key = _path_key(clone), _path_key(donor)
+        for row in self.entries or []:
+            raw_path = row.get("path")
+            if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+                continue
+            physical = _path_key(Path(raw_path))
+            if physical == clone_key:
+                borrower_rows.append(row)
+            elif physical == donor_key:
+                donor_rows.append(row)
+        if len(borrower_rows) != 1 or len(donor_rows) != 1:
+            return None
+        borrower_row, donor_row = borrower_rows[0], donor_rows[0]
+        local_origin = borrower_row.get("origin")
+        if (not isinstance(local_origin, str) or Path(local_origin) != donor
+                or self._inventory_path(borrower_row, require_mirror=False) != clone
+                or self._inventory_path(donor_row, require_mirror=False) != donor):
+            return None
+        declared = _remote_identity(donor_row.get("origin"))
+        return declared if declared is not None and _physical_clone_origin(donor) == declared else None
+
+    def no_overlay_conflict(self, clone: Path, indexed_mirrors: set[str]) -> bool:
+        """Recheck known mirror declarations before accepting a no-hit no-mirror fact."""
+        try:
+            actual = self._checkout_overlay_identity(clone)
+            if actual is None:
+                return False
+            for mirror in sorted(indexed_mirrors):
+                directory = Path(mirror)
+                if not directory.is_absolute() or pointer_is_dataless(directory):
+                    return False
+                pointer = read_repo_pointer(directory)
+                if pointer is None:
+                    return False
+                origins = _overlay_remotes(pointer)
+                if origins is None or actual in origins:
+                    return False
+            return True
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def confirms_slot_no_mirror(self, clone: Path) -> bool:
+        """Revalidate a cached no-mirror fact against the current active slot."""
+        clone_key = _path_key(clone)
+        try:
+            rows = [row for row in self.entries or []
+                    if isinstance(raw := row.get("path"), str) and Path(raw).is_absolute()
+                    and _path_key(Path(raw)) == clone_key]
+            if len(rows) != 1:
+                return False
+            row = rows[0]
+            mode = row.get("mirror_mode")
+            mode_is_absent = (isinstance(mode, str)
+                              and mode.strip().lower() in ("no-mirror", "no_mirror", "none"))
+            if (not (_pointer_is_no_mirror(row) or row.get("mirror") is False)
+                    or (row.get("mirror") is not None and row["mirror"] is not False)
+                    or (row.get("no_mirror") is not None and row["no_mirror"] is not True)
+                    or (mode is not None and not mode_is_absent)):
+                return False
+            origin = _remote_identity(row.get("origin"))
+            return (origin is not None and self._inventory_path(row, require_mirror=False) == clone
+                    and _physical_clone_origin(clone) == origin)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return False
+
+    @cached_property
+    def entries(self) -> list[dict] | None:
+        candidates = self.config.get("slot_manifests")
+        host = platform.node().strip()
+        index_host = twin_index_host() or ""
+        if (not host or host.casefold() != index_host.casefold()
+                or not isinstance(candidates, list) or not candidates):
+            return None
+        owned = []
+        for candidate in candidates:
+            if not isinstance(candidate, str) or not candidate.strip():
+                return None
+            try:
+                path = _expand_manifest_path(candidate, host)
+                if (not path.is_absolute() or path.name != "repos.json"
+                        or path.parent.parent.name != ".SYNC" or ".." in path.parts):
+                    return None
+                if path.resolve(strict=True) != path:
+                    return None
+                if getattr(path.stat(), "st_file_attributes", 0) & _WINDOWS_PLACEHOLDER_ATTRIBUTES:
+                    return None
+                data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_json_object)
+            except (OSError, RuntimeError, ValueError):
+                # An unreadable candidate cannot be classified as foreign.
+                return None
+            if not isinstance(data, dict) or not isinstance(data.get("host"), str) or not data["host"].strip():
+                return None
+            if data["host"].casefold() != host.casefold():
+                continue
+            repos = data.get("repos")
+            if (data.get("schema") != "repos-manifest-v1" or data.get("slot") != path.parent.name
+                    or not isinstance(repos, list) or any(not isinstance(row, dict) for row in repos)):
+                return None
+            owned.append(repos)
+        return owned[0] if len(owned) == 1 else None
+
+    def resolve(self, pointer: dict) -> Path | None:
+        if not self.uses_slot(pointer):
+            return _pointer_clone_path(pointer)
+        locator = pointer["local_locator"]
+        if locator["slot_manifest"] != _SLOT_LOCATOR or self.repo_filter == frozenset():
+            return None
+        name = locator.get("repo_name")
+        remote = _remote_identity(pointer.get("remote"))
+        if (not isinstance(name, str) or not name.strip() or remote is None
+                or pointer.get("repo_id") != remote[1] or self.entries is None):
+            return None
+        named = [row for row in self.entries if isinstance(row.get("name"), str)
+                 and row["name"].casefold() == name.casefold()]
+        matched = [row for row in self.entries if _remote_identity(row.get("origin")) == remote]
+        if len(matched) != 1 or (named and (len(named) != 1 or named[0] is not matched[0])):
+            return None
+        try:
+            path = self._inventory_path(matched[0])
+            return path if path is not None and _physical_clone_origin(path) == remote else None
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def _inventory_path(self, row: dict, *, require_mirror: bool = True) -> Path | None:
+        raw_path = row.get("path")
+        if (not isinstance(row.get("name"), str) or not row["name"].strip()
+                or (require_mirror and (_pointer_is_no_mirror(row) or row.get("mirror") is False))
+                or not isinstance(raw_path, str) or not raw_path.strip()):
+            return None
+        path = Path(raw_path)
+        roots = self.config.get("clone_roots")
+        if not path.is_absolute() or ".." in path.parts or not isinstance(roots, list):
+            return None
+        physical = path.resolve(strict=True)
+        if physical != path or not any(
+            Path(os.path.expandvars(root)).is_absolute()
+            and Path(os.path.expandvars(root)).resolve() in physical.parents
+            for root in roots if isinstance(root, str) and root.strip()
+        ):
+            return None
+        return physical
+
+    def resolve_overlays(self, pointer: dict) -> tuple[Path, ...] | None:
+        origins = _overlay_remotes(pointer)
+        if not origins:
+            return origins
+        if self.entries is None:
+            return None
+        paths = []
+        try:
+            for origin in origins:
+                group = self._overlay_paths(origin)
+                if group is None:
+                    return None
+                paths.extend(group)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return None
+        return tuple(sorted(set(paths)))
+
+    def _overlay_paths(self, origin: tuple[str, str]) -> set[Path] | None:
+        entries = self.entries
+        if entries is None:
+            return None
+        direct = set()
+        for row in entries:
+            if _remote_identity(row.get("origin")) != origin:
+                continue
+            path = self._inventory_path(row)
+            if path is None or path in direct or _physical_clone_origin(path) != origin:
+                return None
+            direct.add(path)
+        if not direct:
+            return None
+
+        aliases = set()
+        local_origins = [(row, Path(row["origin"])) for row in entries
+                         if isinstance(row.get("origin"), str) and Path(row["origin"]).is_absolute()]
+        for row, donor in local_origins:
+            if donor not in direct:
+                continue
+            path = self._inventory_path(row)
+            if path is None or path in direct or path in aliases or donor.resolve(strict=True) != donor:
+                return None
+            urls = _physical_clone_urls(path)
+            if urls is None or any(not Path(url).is_absolute() or Path(url) != donor for url in urls):
+                return None
+            aliases.add(path)
+        if any(donor in aliases for _, donor in local_origins):
+            # Detect a second hop without allowing it to inherit the remote binding.
+            return None
+        verified = direct | aliases
+        registered_paths = [Path(row["path"]) for row in entries if isinstance(row.get("path"), str)]
+        if any(registered_paths.count(path) != 1 for path in verified):
+            return None
+        return verified
+
+
 def twin_dirs_for_path(path: Path, twin_config: dict | None):
     """Twin directories of `path` in the other tree.
 
@@ -1519,6 +1860,8 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
     if not twin_config:
         return [], "not-applicable"
 
+    locator = _PointerCloneResolver(twin_config)
+
     # Direction A: the checked directory is itself the mirror twin.
     try:
         has_pointer = (path / REPO_POINTER_NAME).is_file()
@@ -1529,13 +1872,17 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
         if pointer is None:
             return [], "pointer-dataless" if pointer_is_dataless(path) else "pointer-unreadable"
         if not _pointer_is_no_mirror(pointer):
-            clone = _pointer_clone_path(pointer)
+            clone = locator.resolve(pointer)
             if clone is None:
-                status = ("pointer-unresolved" if _pointer_has_clone_locator(pointer)
+                status = ("pointer-unresolved" if locator.uses_slot(pointer) or _pointer_has_clone_locator(pointer)
                           else "pointer-unreadable")
                 return [], status
-            return ([clone], "ok") if clone.is_absolute() and clone.is_dir() else (
-                [], "pointer-unresolved")
+            if not clone.is_absolute() or not clone.is_dir():
+                return [], "pointer-unresolved"
+            overlays = locator.resolve_overlays(pointer)
+            if overlays is None:
+                return [clone], "pointer-unresolved"
+            return list(dict.fromkeys((clone, *overlays))), "ok"
 
     # Direction B: does the path live under a clone root?
     clone_roots = []
@@ -1579,17 +1926,17 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             or not valid_str_list(twin_config.get("no_mirror"))):
         return [], "index-unresolved"
 
-    no_mirror_paths: set[str] = set()
-    no_mirror_names: set[str] = set()
-    for raw_item in [*(index.get("no_mirror") or []), *(twin_config.get("no_mirror") or [])]:
-        item = raw_item.strip()
-        if not item:
-            continue
-        if "/" in item or "\\" in item or ":" in item:
-            no_mirror_paths.add(_path_key(Path(item)))
-        else:
-            no_mirror_names.add(item.lower())
-            no_mirror_paths.add(_path_key(Path(item)))
+    def no_mirror_keys(declarations: list[str] | None) -> tuple[set[str], set[str]]:
+        paths, names = set(), set()
+        for raw in declarations or []:
+            item = raw.strip()
+            paths.add(_path_key(Path(item)))
+            if not any(separator in item for separator in ("/", "\\", ":")):
+                names.add(item.lower())
+        return paths, names
+
+    explicit_paths, explicit_names = no_mirror_keys(twin_config.get("no_mirror"))
+    cached_paths, cached_names = no_mirror_keys(index.get("no_mirror"))
 
     # Walk UP to the clone root, not just the given directory. A lock at the
     # repository root binds everything below it, so asking about
@@ -1622,9 +1969,20 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             *(by_name.get(lookup_ancestor.name) or []),
         ]))
         if not hits:
-            if (_path_key(ancestor) in no_mirror_paths
-                    or (ancestor.parent in clone_roots
-                        and ancestor.name.lower() in no_mirror_names)):
+            ancestor_key = _path_key(ancestor)
+            root_name = ancestor.name.lower() if ancestor.parent in clone_roots else ""
+            explicitly_standalone = ancestor_key in explicit_paths or root_name in explicit_names
+            if explicitly_standalone or ancestor_key in cached_paths or root_name in cached_names:
+                if "slot_manifests" in twin_config:
+                    if not explicitly_standalone and not locator.confirms_slot_no_mirror(lookup_ancestor):
+                        return [], "index-unresolved"
+                    # Even a current standalone declaration can contradict a live overlay.
+                    indexed_mirrors = {mirror for mapping in (by_path, by_name)
+                                       for entries in mapping.values() for mirror in entries}
+                    if not locator.no_overlay_conflict(lookup_ancestor, indexed_mirrors):
+                        return [], "index-unresolved"
+                if locator.may_have_slot_mirror(lookup_ancestor):
+                    return [], "index-unresolved"
                 return [], "ok"
             continue
         dirs = [Path(h) for h in hits]
@@ -1638,16 +1996,15 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
 
             pointer = (read_repo_pointer(directory)
                        if directory.is_absolute() and directory.is_dir() else None)
-            declared = _pointer_clone_path(pointer) if pointer else None
+            declared = locator.resolve(pointer) if pointer else None
             repo_name = _pointer_repo_name(pointer) if pointer else None
             if declared is None:
                 return [], ("pointer-dataless" if pointer is None and pointer_is_dataless(directory)
                             else "index-unresolved")
-            # The mirror's own pointer names its base clone. The clone of a
-            # declared overlay repository is a different path by design, so the
-            # base-path comparison below must not reject it -- but only when the
-            # pointer itself names exactly this repository as an overlay.
-            is_overlay = lookup_ancestor.name.lower() in _pointer_overlay_names(pointer)
+            overlays = locator.resolve_overlays(pointer)
+            if overlays is None:
+                return [], "index-unresolved"
+            is_overlay = lookup_ancestor in overlays
             if declared.is_absolute():
                 if _path_key(declared) != _path_key(lookup_ancestor) and not is_overlay:
                     return [], "index-unresolved"
@@ -1746,6 +2103,7 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
     host = twin_index_host()
     if host is None:
         raise ValueError("twin index requires a known host identity")
+    locator = _PointerCloneResolver(twin_config)
     by_name: dict[str, list[str]] = {}
     by_clone_path: dict[str, list[str]] = {}
     unreadable: dict[str, list[str]] = {}
@@ -1770,7 +2128,7 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
                 # A git clone or worktree under clone_roots is never a twin mirror in OneDrive!
                 continue
             pointer_test = read_repo_pointer(d)
-            declared_clone = _pointer_clone_path(pointer_test) if pointer_test else None
+            declared_clone = locator.resolve(pointer_test) if pointer_test else None
             if declared_clone and _path_key(declared_clone) == _path_key(d):
                 continue
             if any(part in ("worktrees", ".worktrees") for part in d.parts):
@@ -1792,7 +2150,7 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
             continue
         pointer = read_repo_pointer(d)
         if pointer is not None and _pointer_is_no_mirror(pointer):
-            clone = _pointer_clone_path(pointer)
+            clone = locator.resolve(pointer)
             if clone is not None:
                 add_no_mirror(_path_key(clone))
             name = _pointer_repo_name(pointer)
@@ -1804,7 +2162,13 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
         # (checked out under another name, or a second working copy). Looking up
         # by name alone then finds nothing and the check reports "free" while the
         # twin is locked. So index the DECLARED clone path as well and prefer it.
-        clone = _pointer_clone_path(pointer) if pointer is not None else None
+        clone = locator.resolve(pointer) if pointer is not None else None
+        if pointer is not None and locator.uses_slot(pointer) and clone is None:
+            names = {d.name, _pointer_repo_name(pointer)}
+            for name in sorted(name for name in names if name):
+                if str(d) not in unreadable.setdefault(name, []):
+                    unreadable[name].append(str(d))
+            continue
         if clone is not None:
             key = _path_key(clone)
             by_clone_path.setdefault(key, [])
@@ -1824,12 +2188,11 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
         by_name.setdefault(name, [])
         if str(d) not in by_name[name]:
             by_name[name].append(str(d))
-        # Overlay repositories mirrored into this directory have it as twin too.
-        # Their names are indexed from the pointer, so no hand entry is needed.
-        for overlay_name in _pointer_overlay_names(pointer):
-            by_name.setdefault(overlay_name, [])
-            if str(d) not in by_name[overlay_name]:
-                by_name[overlay_name].append(str(d))
+        # Exact paths only; names identify neither the origin nor a local review clone.
+        for overlay in locator.resolve_overlays(pointer) or ():
+            key = _path_key(overlay)
+            if str(d) not in by_clone_path.setdefault(key, []):
+                by_clone_path[key].append(str(d))
     result = {
         "schema": TWIN_INDEX_SCHEMA,
         "producer_host": host,

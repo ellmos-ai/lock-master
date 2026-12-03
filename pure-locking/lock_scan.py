@@ -944,7 +944,12 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
     twin_state = _creation_twin_state(twins + mapped_twins, config) if creation is not None else None
     twin_hits = []
     for mapped in mapped_twins:
-        twin_hits.extend(lock_utils.active_locks_for_path(mapped, now))
+        mapped_hits = lock_utils.active_locks_for_path(mapped, now)
+        if target_is_file:
+            mapped_target = mapped / target.name
+            mapped_hits = [h for h in mapped_hits
+                           if h[2] or lock_utils.lock_applies_to_target(h[3] / h[0], mapped_target)]
+        twin_hits.extend(mapped_hits)
         if mapped.is_dir() and not (target_is_file or shallow):
             twin_res = _descendant_locks(mapped, now, limit=descendant_limit, time_limit=walk_timeout)
             twin_nested, twin_complete = twin_res
@@ -952,8 +957,6 @@ def _check_dir(target: Path, as_json: bool, strict: bool,
             descendants_complete = descendants_complete and twin_complete
             if not twin_complete and not undetermined_reason:
                 undetermined_reason = getattr(twin_res, "undetermined_reason", None) or "descendants-limit-exceeded"
-    if target_is_file:
-        twin_hits = [h for h in twin_hits if h[2] or lock_utils.lock_applies_to_target(h[3] / h[0], target)]
     hits.extend(twin_hits)
 
     rows = [
