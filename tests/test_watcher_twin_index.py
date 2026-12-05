@@ -1,7 +1,6 @@
 """The watcher keeps the twin index current after every complete full scan."""
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -14,7 +13,6 @@ if "LOCK_MASTER_WATCHER_DATA" not in os.environ:
 sys.path.insert(0, str(ROOT / "pure-locking" / "watcher"))
 sys.path.insert(0, str(ROOT / "pure-locking"))
 
-import lock_scan  # noqa: E402
 import lock_watcher  # noqa: E402
 import storage  # noqa: E402
 
@@ -42,7 +40,7 @@ def test_a_complete_scan_writes_the_index_from_exactly_the_walked_directories(tm
     cfg = {"roots": []}
     walked = [Path("a"), Path("b")]
     stats, twin = _scan(db, cfg, walked, [{"path": "r", "dirs": 2, "seconds": 0.1, "timed_out": False}])
-    twin.assert_called_once_with(cfg, directories=walked)
+    twin.assert_called_once_with(cfg, directories=walked, require_complete=True)
     assert "walked_dirs" not in stats and "walked_dirs" not in json.dumps(stats, default=str)
     db.close()
 
@@ -113,4 +111,25 @@ def test_a_pointer_that_appears_between_two_real_scans_is_mapped_by_the_second(t
     second = json.loads(idx.read_text(encoding="utf-8"))["by_repo_name"]
     assert "one" in first and "two" not in first, "negative control: the new pointer is not there before"
     assert {"one", "two"} <= set(second)
+    db.close()
+
+
+def test_a_root_that_goes_offline_between_two_real_scans_keeps_the_index(tmp_path, capsys):
+    ws = tmp_path / "ws"
+    (ws / "one").mkdir(parents=True)
+    (ws / "one" / "REPO.pointer.json").write_text('{"schema": "ellmos-repo-pointer-v1", "repo_id": "o/one"}', encoding="utf-8")
+    idx = tmp_path / "TWIN-INDEX.json"
+    cfg = {
+        "default_max_depth": 3, "shallow_depth": 2, "skip_dirs": [],
+        "roots": [{"path": str(ws)}],
+        "twin_resolution": {"clone_roots": [str(tmp_path / "clones")], "index_path": str(idx)},
+    }
+    db = _db(tmp_path)
+    with patch("cache_writer.generate_cache"):
+        lock_watcher._run_full_scan(db, cfg, True)
+        good = idx.read_bytes()
+        ws.rename(tmp_path / "ws-offline")
+        lock_watcher._run_full_scan(db, cfg, True)
+    assert idx.read_bytes() == good and "one" in json.loads(good.decode("utf-8"))["by_repo_name"]
+    assert "Twin-Index-Update fehlgeschlagen" in capsys.readouterr().err
     db.close()

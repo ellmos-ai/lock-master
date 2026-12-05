@@ -358,7 +358,7 @@ def _refresh_twin_index(cfg: dict, walked_dirs: list | None, roots: list[dict]) 
         return
     try:
         import lock_scan
-        lock_scan.write_twin_index(cfg, directories=walked_dirs)
+        lock_scan.write_twin_index(cfg, directories=walked_dirs, require_complete=True)
     except Exception as exc:
         print(f"[{_now_iso()}] Twin-Index-Update fehlgeschlagen: {exc}", file=sys.stderr)
 
