@@ -893,6 +893,15 @@ A clone of a repository that a mirror carries additively gets that mirror as its
 without a hand entry: the mirror's `REPO.pointer.json` lists it in `overlays[]`
 (`repo_id`), and `lock_scan.py --write-cache` indexes the repository name from there. An
 absent or malformed `overlays[]` creates no twin; the clone stays undetermined.
+**Overlay modes (two, switched by `twin_resolution.slot_manifests`).** *Without* `slot_manifests` (the default and the
+behaviour of every existing mirror) overlays are matched by repository name exactly as before: `repo_id` and `rule` are
+enough, no `repo`/`branch` declaration and no readable inventory is required, and the index registers the overlay name.
+*With* `slot_manifests` (Windows, opt-in per host) an overlay is identity-bound: every `overlays[]` entry must declare
+`repo`, `repo_id`, `branch` and `rule: source-minus-base`, the active slot inventory must list exactly one matching
+checkout, and its physical git origin must agree. Anything doubtful then fails closed (`pointer-unresolved` /
+`index-unresolved`) instead of guessing; the optional `slot_manifest_repo_ids` filter limits the strict path to the
+listed repositories. The switch is the presence of the config key, not whether the platform can resolve it: a host that
+lists `slot_manifests` but cannot read them (non-Windows) stays fail-closed and never silently falls back to names.
 The index is a snapshot of declared pointers, not proof that no new mirror was
 created after its scan. Refresh after topology changes; no time-to-live value
 can by itself prove the absence of a new mirror.

@@ -7,6 +7,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Twin resolution: slot-bound mirrors and overlay clones stay backward compatible (T-20261201-466858762, T-20261201-126099333, T-20261201-232522448)
+
+- Identity-bound overlay resolution (`repo` + `branch` + inventory) applies only when `twin_resolution.slot_manifests` is
+  configured. Without it overlays are matched by repository name as before (`_pointer_overlay_names`, name index in
+  `build_twin_index`), so existing overlay mirrors on every host keep resolving `ok` after this change.
+  Regression: `test_legacy_overlay_*` (red on the previous strict-only head, green now).
+- With `slot_manifests`: overlay clones see mirror locks in both directions, scoped file checks are mapped per twin,
+  a stale `no_mirror` fact ends in `index-unresolved`, twins are resolved at the verified git boundary, and a
+  `slot_manifest_repo_ids` filter limits the scope. See LOCK-SYSTEM.md, section on overlay modes.
+
 ## [1.11.0] - 2026-11-30
 
 ### Plugin guard: follow-ups of review #76 (T-20261130-186677620)
