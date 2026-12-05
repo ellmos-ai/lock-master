@@ -1,7 +1,6 @@
 """The watcher keeps the twin index current after every complete full scan."""
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -14,7 +13,6 @@ if "LOCK_MASTER_WATCHER_DATA" not in os.environ:
 sys.path.insert(0, str(ROOT / "pure-locking" / "watcher"))
 sys.path.insert(0, str(ROOT / "pure-locking"))
 
-import lock_scan  # noqa: E402
 import lock_watcher  # noqa: E402
 import storage  # noqa: E402
 
@@ -114,3 +112,21 @@ def test_a_pointer_that_appears_between_two_real_scans_is_mapped_by_the_second(t
     assert "one" in first and "two" not in first, "negative control: the new pointer is not there before"
     assert {"one", "two"} <= set(second)
     db.close()
+
+
+def test_the_walked_directories_keep_the_walk_order_of_the_manual_index_writer(tmp_path):
+    """A set would hand the twins over in hash order: different per process, and different from
+    `lock_scan.py --write-cache`. write_twin_index compares lists, so the index of a repository with several
+    twins would be rewritten on every watcher restart although nothing changed."""
+    import lock_scan
+    import scanner
+
+    ws = tmp_path / "ws"
+    for name in "abcdefghijklmnop":
+        (ws / name).mkdir(parents=True)
+    cfg = {"default_max_depth": 3, "shallow_depth": 2, "skip_dirs": [], "roots": [{"path": str(ws)}, {"path": str(ws)}]}
+    report: dict = {}
+    scanner.full_scan(cfg, root_budget_s=0, report=report)
+    expected = list(dict.fromkeys(lock_scan.iter_lock_dirs(cfg)))
+    assert len(expected) == 17, "negative control: the second, identical root adds no duplicates"
+    assert report["walked_dirs"] == expected

@@ -91,7 +91,7 @@ def full_scan(
     now = datetime.now(timezone.utc) if now is None else now
     if root_budget_s is None:
         root_budget_s = float(config.load_runtime_settings()["scan_root_budget_seconds"])
-    seen: set[Path] = set()
+    seen: dict[Path, None] = {}  # insertion-ordered: the twin index must list twins in walk order
     results: list[dict] = []
     root_reports: list[dict] = []
 
@@ -109,7 +109,7 @@ def full_scan(
             dirs += 1
             if project_dir in seen:
                 continue
-            seen.add(project_dir)
+            seen[project_dir] = None
 
             # find_lock_files liefert alle Lock-Dateien unabhängig vom Ablaufstatus
             for name, scope, is_legacy in lock_utils.find_lock_files(project_dir):
