@@ -726,13 +726,68 @@ def write_caches(locks: list[dict], scanned_at: datetime, config: dict) -> list[
 
 
 
-def write_twin_index(config: dict, directories=None) -> tuple[Path, int] | None:
+class TwinIndexIncomplete(ValueError):
+    """The walk did not reach twin directories the previous index knows: writing would silently drop them."""
+
+
+def _index_twin_dirs(index) -> set[str]:
+    """Every twin directory a twin index lists, whichever table it sits in."""
+    found: set[str] = set()
+    if isinstance(index, dict):
+        for key in ("by_repo_name", "by_clone_path", "unreadable_pointers_by_dirname"):
+            table = index.get(key)
+            if isinstance(table, dict):
+                for dirs in table.values():
+                    if isinstance(dirs, list):
+                        found.update(d for d in dirs if isinstance(d, str))
+    return found
+
+
+def _dirkey(path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _twin_index_gaps(old, config: dict, walked_keys: set[str]) -> list[str]:
+    """Twin directories of the previous index that this walk did not reach although they are still there, or that sit
+    under a configured root that is gone right now (unmounted drive, cloud folder offline). A twin directory that
+    really vanished from an available root is no gap: dropping it is the correct update."""
+    offline = []
+    for entry in config.get("roots", []):
+        raw = entry.get("path") if isinstance(entry, dict) else None
+        if not raw:
+            continue
+        try:
+            available = Path(raw).is_dir()
+        except OSError:
+            available = False
+        if not available:
+            offline.append(_dirkey(raw))
+    gaps = []
+    for d in sorted(_index_twin_dirs(old)):
+        key = _dirkey(d)
+        if key in walked_keys:
+            continue
+        try:
+            there = Path(d).exists()
+        except OSError:
+            there = True  # cannot tell: not proof that it is gone
+        under_offline_root = any(key == r or key.startswith(r + os.sep) for r in offline)
+        if there or under_offline_root:
+            gaps.append(d)
+    return gaps
+
+
+def write_twin_index(config: dict, directories=None, require_complete: bool = False) -> tuple[Path, int] | None:
     """Write the host's twin index (repo_name -> twin directories) from the
     REPO.pointer.json files of the directories the scan walks anyway.
 
     Without this index --check-dir cannot resolve the clone -> mirror direction
     of the two-trees rule (T-20260913-785936980). Returns None when no
-    twin_resolution.index_path is configured."""
+    twin_resolution.index_path is configured.
+
+    The file is replaced atomically. With `require_complete` (the watcher, which rewrites the index on its own) an
+    index whose walk missed twins of the previous index raises TwinIndexIncomplete and leaves the file alone; a
+    manual `lock_scan.py --write-cache` stays the deliberate full rebuild (for example after a changed root list)."""
     twin_cfg = config.get("twin_resolution") or {}
     raw = twin_cfg.get("index_path")
     if not raw:
@@ -740,20 +795,24 @@ def write_twin_index(config: dict, directories=None) -> tuple[Path, int] | None:
     index_path = lock_utils.twin_index_path(twin_cfg)
     if index_path is None:
         raise ValueError("twin index requires a known host and index path")
-    source_dirs = directories if directories is not None else iter_lock_dirs(config)
-    index = lock_utils.build_twin_index(source_dirs, twin_cfg)
-    index_path.parent.mkdir(parents=True, exist_ok=True)
+    source_dirs = list(directories if directories is not None else iter_lock_dirs(config))
     # Preserve the host file when only `generated_at` differs, avoiding sync
     # traffic on every scan. The path itself is resolved for this host above.
     try:
         old = json.loads(index_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         old = None
+    if require_complete and isinstance(old, dict):
+        gaps = _twin_index_gaps(old, config, {_dirkey(d) for d in source_dirs})
+        if gaps:
+            raise TwinIndexIncomplete(
+                f"{len(gaps)} twin directories of the previous index were not reached (root offline or directory "
+                f"unreadable), index kept: {', '.join(gaps[:3])}")
+    index = lock_utils.build_twin_index(source_dirs, twin_cfg)
     if not (isinstance(old, dict)
             and {k: v for k, v in old.items() if k != "generated_at"}
             == {k: v for k, v in index.items() if k != "generated_at"}):
-        index_path.write_text(
-            json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_text(index_path, json.dumps(index, ensure_ascii=False, indent=2))
     return index_path, len(index["by_repo_name"])
 
 def _has_repo_pointer(path: Path) -> bool:

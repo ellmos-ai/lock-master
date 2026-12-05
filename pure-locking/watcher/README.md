@@ -184,3 +184,23 @@ notifications do not change cleanup semantics.
   never `running`.
 - Directory statistics: every 15 minutes.
 - Singleton behavior: a fresh daemon on the same host is reused; a second daemon exits.
+
+## Switching an old watcher copy to this checkout (Windows)
+
+A watcher copy outside the repository drifts from this directory. One real case: a copy compared a naive
+`datetime.now()` with the offset-aware expiry timestamps of the lock files and failed on every cache update
+(`can't compare offset-naive and offset-aware datetimes`), so the caches went stale. `tools/switch_watcher_to_checkout.py`
+moves the scheduled task `lock-watcher-daemon` to this checkout:
+
+```text
+python tools/switch_watcher_to_checkout.py --dry-run     # plan only (default)
+python tools/switch_watcher_to_checkout.py --apply       # stop old tree (PIDs only), migrate data, switch task, read back
+python tools/switch_watcher_to_checkout.py --rollback    # restore the saved task action, start the old watcher again
+```
+
+The runtime data (`watcher.db`, rooms, profile, central files) is copied to `~/.lock_master_watcher`; the old directory is not
+modified by `--apply`, which is the way back. `--rollback` brings rooms, profile and central files back if they changed under
+the new daemon (replaced files are kept as `.bak`) and keeps the new `watcher.db` as `.bak` instead of copying it over the old one. Both modes
+refuse a `--checkout` that is not the canonical git clone, and `--apply` aborts without touching the task if the old process tree does not
+end within `--stop-timeout` seconds. The task starts `start_daemon_hidden.vbs` (no console window). After a good readback the tool
+runs `lock_scan.py --write-cache`, because the watcher does not write the twin index itself (`--skip-index-refresh` omits it).
