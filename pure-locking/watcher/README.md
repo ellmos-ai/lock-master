@@ -198,6 +198,9 @@ python tools/switch_watcher_to_checkout.py --apply       # stop old tree (PIDs o
 python tools/switch_watcher_to_checkout.py --rollback    # restore the saved task action, start the old watcher again
 ```
 
-The runtime data (`watcher.db`, rooms, profile, central files) is copied to `~/.lock_master_watcher`; the old directory is never
-modified, which is the way back. The task starts `start_daemon_hidden.vbs` (no console window). After a good readback the tool
+The runtime data (`watcher.db`, rooms, profile, central files) is copied to `~/.lock_master_watcher`; the old directory is not
+modified by `--apply`, which is the way back. `--rollback` brings rooms, profile and central files back if they changed under
+the new daemon (replaced files are kept as `.bak`) and keeps the new `watcher.db` as `.bak` instead of copying it over the old one. Both modes
+refuse a `--checkout` that is not the canonical git clone, and `--apply` aborts without touching the task if the old process tree does not
+end within `--stop-timeout` seconds. The task starts `start_daemon_hidden.vbs` (no console window). After a good readback the tool
 runs `lock_scan.py --write-cache`, because the watcher does not write the twin index itself (`--skip-index-refresh` omits it).

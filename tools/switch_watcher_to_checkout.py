@@ -15,7 +15,10 @@ What it does (``--apply``; no flag or ``--dry-run`` only prints the plan):
      checkout watcher's data directory; the old directory stays untouched (that is the way back),
   4. point the task action to ``<checkout>/pure-locking/watcher/start_daemon_hidden.vbs`` (windowless),
   5. start the task and read back: fresh heartbeat, fresh cache file, no timestamp error in the new log.
-``--rollback`` stops the new tree, restores the saved task action and starts the task again.
+``--rollback`` stops the new tree (and waits until it is gone), brings rooms, profile and central files back when they
+changed under the new daemon (a replaced file is kept as .bak), keeps the new watcher.db as .bak instead of copying it over the
+old one, restores the saved task action and starts the task again. Both modes refuse a ``--checkout`` that is not the canonical
+git clone (no .git, linked worktree, under OneDrive, review sandbox or temp directory).
 
 The task action change and the process stop are lock infrastructure: run this yourself, not an agent.
 Only the Windows scheduled task part is platform specific (``TaskBackend``); everything else is plain Python.
@@ -30,6 +33,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -56,6 +60,7 @@ class Proc:
     pid: int
     ppid: int
     cmdline: str
+    created: float = 0.0  # epoch seconds; 0 = unknown
 
 
 class Backend(Protocol):
@@ -99,14 +104,23 @@ class WindowsBackend:
 
     def processes(self) -> list[Proc]:
         out = self._ps(
-            "Get-CimInstance Win32_Process|Select-Object ProcessId,ParentProcessId,CommandLine|ConvertTo-Json -Compress"
+            "Get-CimInstance Win32_Process|Select-Object ProcessId,ParentProcessId,CommandLine,"
+            "@{n='Created';e={[double]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()/1000}}"
+            "|ConvertTo-Json -Compress"
         )
         rows = json.loads(out) if out else []
         rows = rows if isinstance(rows, list) else [rows]
-        return [Proc(int(r["ProcessId"]), int(r["ParentProcessId"] or 0), r.get("CommandLine") or "") for r in rows]
+        return [Proc(int(r["ProcessId"]), int(r["ParentProcessId"] or 0), r.get("CommandLine") or "",
+                     float(r.get("Created") or 0.0)) for r in rows]
 
     def kill(self, pid: int) -> None:
-        self._ps("Stop-Process -Id ([int]$env:SW_PID) -Force", {"SW_PID": str(pid)})
+        # A process that is already gone is a success (a child often ends with its parent); a real failure
+        # (access denied) is still raised, unless the process vanished in between.
+        self._ps(
+            "$id=[int]$env:SW_PID;if(-not (Get-Process -Id $id -ErrorAction SilentlyContinue)){exit 0};"
+            "try{Stop-Process -Id $id -Force -ErrorAction Stop}catch{if(Get-Process -Id $id -ErrorAction SilentlyContinue){throw}}",
+            {"SW_PID": str(pid)},
+        )
 
 
 def _norm(path: str | Path) -> str:
@@ -122,22 +136,85 @@ def old_watcher_dir(action: TaskAction) -> Path:
     return Path(str(PureWindowsPath(match.group(1)).parent))  # task actions always hold Windows paths
 
 
+WATCHER_SCRIPTS = ("lock_watcher.py", "start_daemon_hidden.vbs", "web_server.py")
+LAUNCHERS = {"python", "pythonw", "py", "pyw", "wscript", "cscript", "cmd"}  # image names without .exe
+
+
+def _launcher(cmdline: str) -> str:
+    """Image name of the first command-line token, lower case ('' if none)."""
+    token = cmdline.strip()
+    token = token[1:].split('"', 1)[0] if token.startswith('"') else token.split(None, 1)[0] if token else ""
+    return PureWindowsPath(token).name.lower().removesuffix(".exe")
+
+
+def _runs_script(cmdline: str, watcher_dir: Path) -> bool:
+    """True when an interpreter or script host runs exactly one of the watcher files of exactly this directory.
+
+    No prefix hit: `_lock_watcher_old`, `_lock_watcher-ASUS-GEI` or a path that only continues the name do not
+    match, and neither does an editor that merely has the file open (the launcher must be an interpreter)."""
+    if _launcher(cmdline) not in LAUNCHERS:
+        return False
+    names = "|".join(re.escape(n) for n in WATCHER_SCRIPTS)
+    pattern = re.escape(_norm(watcher_dir) + "\\") + rf"(?:{names})(?=[\"'\s]|$)"
+    return re.search(pattern, _norm(cmdline)) is not None
+
+
 def watcher_targets(procs: list[Proc], watcher_dir: Path) -> list[Proc]:
-    """Processes of one watcher directory: those naming its files in the command line, plus their descendants."""
-    marker = _norm(watcher_dir)
-    seeds = {
-        p.pid for p in procs
-        if marker in _norm(p.cmdline) and re.search(r"lock_watcher\.py|start_daemon_hidden\.vbs|web_server\.py", p.cmdline, re.I)
-    }
-    chosen = set(seeds)
+    """Processes of one watcher directory: those running its files exactly, plus their descendants.
+
+    A child counts only if it is not older than its parent: a recycled PID that now belongs to an unrelated,
+    older process is never taken for a child (when both creation times are known)."""
+    by_pid = {p.pid: p for p in procs}
+    chosen = {p.pid for p in procs if _runs_script(p.cmdline, watcher_dir)}
     grew = True
     while grew:
         grew = False
         for p in procs:
-            if p.ppid in chosen and p.pid not in chosen and p.pid != os.getpid():
-                chosen.add(p.pid)
-                grew = True
+            parent = by_pid.get(p.ppid)
+            if p.pid in chosen or p.ppid not in chosen or parent is None:
+                continue
+            if p.created and parent.created and p.created < parent.created:
+                continue
+            chosen.add(p.pid)
+            grew = True
     return sorted((p for p in procs if p.pid in chosen and p.pid != os.getpid()), key=lambda p: p.pid)
+
+
+def stop_tree(backend: Backend, watcher_dir: Path, planned: list[Proc], timeout: float, say: Callable[[str], None],
+              sleep: Callable[[float], None], clock: Callable[[], float] = time.monotonic) -> bool:
+    """Stop `planned` (only those still the same process: PID, command line and start time unchanged), then wait until
+    the tree is really gone. Returns False when processes of it still run after `timeout` seconds."""
+    current = set(backend.processes())
+    for p in planned:
+        if p in current:
+            backend.kill(p.pid)
+    deadline = clock() + timeout
+    while True:
+        left = [p for p in watcher_targets(backend.processes(), watcher_dir) if p in set(planned)]
+        if not left:
+            return True
+        if clock() >= deadline:
+            say(f"still running after {timeout:g} s: {[(p.pid, p.cmdline[:70]) for p in left]}")
+            return False
+        sleep(0.5)
+
+
+def canonical_problem(checkout: Path) -> str | None:
+    """Why `checkout` is not the canonical git clone the task may point to, or None."""
+    git = checkout / ".git"
+    if not git.exists():
+        return "no .git here: this is not a git clone"
+    if git.is_file():
+        return ".git is a file: this is a linked worktree, not the canonical clone"
+    parts = [part.lower() for part in checkout.parts]
+    if any(part.startswith("onedrive") for part in parts):
+        return "the path is under OneDrive: a synced copy, not the canonical clone"
+    if any(part in {"reviews", "sandbox", "sandboxes"} for part in parts):
+        return "the path is inside a review sandbox"
+    tmp = Path(tempfile.gettempdir()).resolve()
+    if tmp == checkout or tmp in checkout.parents:
+        return "the path is under the temp directory"
+    return None
 
 
 def migrate_data(old: Path, new: Path, stamp: str, dry_run: bool) -> list[str]:
@@ -178,6 +255,46 @@ def migrate_data(old: Path, new: Path, stamp: str, dry_run: bool) -> list[str]:
     for name in DATA_DIRS:
         if (old / name).is_dir():
             shutil.copytree(old / name, new / name, dirs_exist_ok=True)
+    return notes
+
+
+def _copy_if_changed(src: Path, dst: Path, stamp: str) -> bool:
+    """Copy src over dst when the bytes differ; a replaced dst is kept as <name>.bak-<stamp>."""
+    if dst.is_file() and dst.read_bytes() == src.read_bytes():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        dst.replace(dst.with_name(dst.name + f".bak-{stamp}"))
+    shutil.copy2(src, dst)
+    return True
+
+
+def restore_user_data(old: Path, new: Path, stamp: str) -> list[str]:
+    """Rollback: bring user data that changed under the new daemon (rooms, profile, central files) back to the old
+    directory. The new database is not copied over the old one; it is kept next to itself as .bak."""
+    notes: list[str] = []
+    for name in DATA_FILES:
+        if (new / name).is_file() and _copy_if_changed(new / name, old / name, stamp):
+            notes.append(f"{name} (changed under the new daemon; the replaced one is kept as {name}.bak-{stamp})")
+    for name in DATA_DIRS:
+        if not (new / name).is_dir():
+            continue
+        for src in sorted(p for p in (new / name).rglob("*") if p.is_file()):
+            rel = src.relative_to(new)
+            if _copy_if_changed(src, old / rel, stamp):
+                notes.append(f"{rel.as_posix()} (changed or new under the new daemon)")
+    new_db = new / "watcher.db"
+    kept = []
+    for suffix in ("", "-wal", "-shm"):
+        part = Path(str(new_db) + suffix)
+        if part.exists():
+            target = Path(str(part) + f".bak-rollback-{stamp}")
+            part.replace(target)
+            kept.append(target.name)
+    if kept:
+        notes.append(f"watcher.db NOT copied back (the old database stays as it was); the new one is kept as {kept[0]}")
+    if not notes:
+        notes.append("nothing changed under the new daemon")
     return notes
 
 
@@ -230,16 +347,24 @@ def run(args: argparse.Namespace, backend: Backend, say: Callable[[str], None] =
             return 1
         saved = json.loads(backup_path.read_text(encoding="utf-8"))
         old = TaskAction(**saved["old_action"])
-        procs = watcher_targets(backend.processes(), checkout / "pure-locking" / "watcher")
+        new_dir = checkout / "pure-locking" / "watcher"
+        procs = watcher_targets(backend.processes(), new_dir)
         say(f"stop new watcher tree: {[p.pid for p in procs]}")
-        for p in procs:
-            backend.kill(p.pid)
+        if not stop_tree(backend, new_dir, procs, args.stop_timeout, say, sleep):
+            say("ABORT: the new watcher tree is still running; nothing restored. Stop it, then run --rollback again.")
+            return 5
+        for line in restore_user_data(Path(args.old_data).expanduser(), new_data, stamp):
+            say(f"data back       : {line}")
         say(f"restore task action: {old.execute} {old.arguments}")
         backend.set_action(args.task, old)
         backend.start(args.task)
-        say("rollback done: the old watcher runs again from its own directory (its data was never touched)")
+        say("rollback done: the old watcher runs again from its own directory")
         return 0
 
+    problem = canonical_problem(checkout)
+    if problem:
+        say(f"ABORT: --checkout {checkout} is not the canonical clone: {problem}")
+        return 2
     current = backend.get_action(args.task)
     old_dir = old_watcher_dir(current)
     old_data = Path(args.old_data).expanduser()
@@ -269,9 +394,12 @@ def run(args: argparse.Namespace, backend: Backend, say: Callable[[str], None] =
         "stamp": stamp, "old_action": {"execute": current.execute, "arguments": current.arguments, "working_directory": current.working_directory}, "old_watcher_dir": str(old_dir),
         "stopped_pids": [p.pid for p in procs],
     }, indent=2), encoding="utf-8")
-    for p in procs:
-        backend.kill(p.pid)
-    sleep(2)
+    if not stop_tree(backend, old_dir, procs, args.stop_timeout, say, sleep):
+        say("ABORT: the old watcher tree is still running; task, data and target directory are unchanged. "
+            "Stop the processes listed above and run --apply again (the task's own trigger restarts the old watcher "
+            "within 30 minutes otherwise).")
+        backup_path.unlink(missing_ok=True)
+        return 5
     for note in migrate_data(old_data, new_data, stamp, dry_run=False):
         say(f"data            : {note}")
     started = time.time()
@@ -307,6 +435,7 @@ def main(argv: list[str] | None = None, backend: Backend | None = None) -> int:
     parser.add_argument("--old-data", default=str(Path.home() / ".lock_watcher"))
     parser.add_argument("--new-data", default=str(Path.home() / NEW_DATA_DEFAULT))
     parser.add_argument("--skip-index-refresh", action="store_true", help="do not run lock_scan.py --write-cache after the switch")
+    parser.add_argument("--stop-timeout", type=float, default=15.0, help="seconds to wait until a stopped tree is really gone")
     parser.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the new heartbeat")
     args = parser.parse_args(argv)
     if backend is None:
