@@ -897,7 +897,8 @@ def test_overlay_unproved_inventory_or_origin_never_returns_ok(tmp_path):
         for path in (direct, borrower, nested):
             assert lock_utils.twin_dirs_for_path(path, cfg)[1] != "ok"
     without_config = {key: value for key, value in cfg.items() if key != "slot_manifests"}
-    assert lock_utils.twin_dirs_for_path(mirror, without_config) == ([base], "pointer-unresolved")
+    # Without `slot_manifests` overlays behave as on main (name based): resolved, not failed closed.
+    assert lock_utils.twin_dirs_for_path(mirror, without_config) == ([base], "ok")
 
 
 _SLOT_REMOTE = "https://github.example/org/public.git"
@@ -1235,3 +1236,65 @@ if __name__ == "__main__":
             print(f"  FAIL {name}: {exc}")
     print(f"\n{'ALLE GRUEN' if not fails else str(fails) + ' FEHLGESCHLAGEN'}")
     sys.exit(1 if fails else 0)
+
+
+# ------------------------------------------------ Rueckwaertskompatibilitaet ohne Slotaufloesung
+# Ein bestehender Overlay-Spiegel (nur `repo_id` + `rule`, kein `repo`/`branch`) und eine Konfiguration
+# OHNE `slot_manifests` muessen sich exakt wie auf main verhalten: namensbasiert, "ok", keine Pflicht
+# auf ein lesbares Inventar. Negativkontrolle: auf d5ca5e1 (strikt ohne Schalter) sind diese Tests rot.
+
+_LEGACY_OVERLAY_OK = {"repo_id": "ellmos-ai/overlay-repo", "rule": "source-minus-base"}
+
+
+def _legacy_overlay_setup(tmp_path, overlays):
+    repos_root = tmp_path / "repos"
+    mirror = tmp_path / "onedrive" / "base-mirror"
+    base_clone = repos_root / "base-repo"
+    overlay_clone = repos_root / "overlay-repo"
+    for d in (base_clone, overlay_clone, mirror):
+        d.mkdir(parents=True)
+    pointer = json.loads(_pointer("base-repo", base_clone))
+    if overlays is not None:
+        pointer["overlays"] = overlays
+    (mirror / lock_utils.REPO_POINTER_NAME).write_text(json.dumps(pointer), encoding="utf-8")
+    index_path = tmp_path / "TWIN-INDEX.json"
+    cfg = {"clone_roots": [str(repos_root)], "index_path": str(index_path)}
+    assert "slot_manifests" not in cfg
+    index_path.write_text(json.dumps(lock_utils.build_twin_index([mirror], cfg)), encoding="utf-8")
+    return base_clone, overlay_clone, mirror, cfg
+
+
+def test_legacy_overlay_mirror_without_slot_resolution_stays_ok(tmp_path):
+    base_clone, overlay_clone, mirror, cfg = _legacy_overlay_setup(tmp_path, [_LEGACY_OVERLAY_OK])
+    (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+    (overlay_clone / "sub").mkdir()
+    # Direction A: the mirror is the twin of the base clone only (as on main).
+    assert lock_utils.twin_dirs_for_path(mirror, cfg) == ([base_clone], "ok")
+    for target in (overlay_clone, overlay_clone / "sub"):
+        dirs, status = lock_utils.twin_dirs_for_path(target, cfg)
+        assert status == "ok", status
+        assert mirror.resolve() in [Path(d).resolve() for d in dirs], dirs
+        assert any(lock_utils.active_locks(Path(d)) for d in dirs), "mirror lock invisible"
+    dirs, status = lock_utils.twin_dirs_for_path(base_clone, cfg)
+    assert status == "ok" and [Path(d).resolve() for d in dirs] == [mirror.resolve()]
+
+
+def test_legacy_overlay_without_or_with_broken_overlays_stays_unmapped(tmp_path):
+    broken = (None, [], "overlay-repo", [None, 7, {"rule": "source-minus-base"}], [{"repo_id": 5}],
+              [{"repo_id": "ellmos-ai/another-repo"}], [{"repo_id": "ellmos-ai/"}])
+    for i, overlays in enumerate(broken):
+        sub = tmp_path / f"legacy{i}"
+        sub.mkdir()
+        _, overlay_clone, mirror, cfg = _legacy_overlay_setup(sub, overlays)
+        (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+        assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unmapped"), overlays
+
+
+def test_legacy_overlay_name_does_not_make_a_foreign_hit_acceptable(tmp_path):
+    _, overlay_clone, mirror, cfg = _legacy_overlay_setup(tmp_path, [_LEGACY_OVERLAY_OK])
+    other = tmp_path / "onedrive" / "other-mirror"
+    other.mkdir()
+    (other / lock_utils.REPO_POINTER_NAME).write_text(
+        _pointer("overlay-repo", tmp_path / "repos" / "elsewhere"), encoding="utf-8")
+    Path(cfg["index_path"]).write_text(json.dumps(lock_utils.build_twin_index([mirror, other], cfg)), encoding="utf-8")
+    assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unresolved")

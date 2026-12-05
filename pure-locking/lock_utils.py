@@ -1464,6 +1464,26 @@ def _overlay_remotes(pointer: dict) -> tuple[tuple[str, str], ...] | None:
     return tuple(origins)
 
 
+def _pointer_overlay_names(pointer: dict | None) -> set[str]:
+    """Lower-cased repo names of the `overlays[]` a mirror pointer declares.
+
+    A mirror may carry a second repository additively (REPO-POINTER-SCHEMA.md,
+    `overlays[]`); that repository's clone then has the mirror as its twin. Only
+    entries that name a `repo_id` count; anything malformed is skipped, so a
+    broken `overlays[]` can never CREATE a twin -- the clone stays unmapped."""
+    entries = pointer.get("overlays") if isinstance(pointer, dict) else None
+    if not isinstance(entries, list):
+        return set()
+    names: set[str] = set()
+    for entry in entries:
+        raw = entry.get("repo_id") if isinstance(entry, dict) else None
+        if isinstance(raw, str):
+            tail = raw.strip().rstrip("/").split("/")[-1]
+            if tail:
+                names.add(tail.lower())
+    return names
+
+
 def _path_key(p: Path) -> str:
     """Comparable form of a path: absolute, normalized, case-insensitive.
 
@@ -1585,6 +1605,16 @@ class _PointerCloneResolver:
     @cached_property
     def enabled(self) -> bool:
         return platform.system().casefold() == "windows" and "slot_manifests" in self.config
+
+    @property
+    def strict_overlays(self) -> bool:
+        """Identity-bound overlay resolution applies only once slot resolution is configured.
+
+        Without `slot_manifests` overlays behave exactly as before: matched by repository name
+        (`_pointer_overlay_names`), no `repo`/`branch` declaration and no inventory required.
+        The switch is the config key, not `enabled`: a host that lists `slot_manifests` but cannot
+        resolve them (non-Windows) stays fail-closed instead of silently reverting to names."""
+        return "slot_manifests" in self.config
 
     @cached_property
     def repo_filter(self) -> frozenset[str] | None:
@@ -1880,7 +1910,7 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
                 return [], status
             if not clone.is_absolute() or not clone.is_dir():
                 return [], "pointer-unresolved"
-            overlays = locator.resolve_overlays(pointer)
+            overlays = locator.resolve_overlays(pointer) if locator.strict_overlays else ()
             if overlays is None:
                 return [clone], "pointer-unresolved"
             return list(dict.fromkeys((clone, *overlays))), "ok"
@@ -2033,10 +2063,13 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             if declared is None:
                 return [], ("pointer-dataless" if pointer is None and pointer_is_dataless(directory)
                             else "index-unresolved")
-            overlays = locator.resolve_overlays(pointer)
-            if overlays is None:
-                return [], "index-unresolved"
-            is_overlay = lookup_ancestor in overlays
+            if locator.strict_overlays:
+                overlays = locator.resolve_overlays(pointer)
+                if overlays is None:
+                    return [], "index-unresolved"
+                is_overlay = lookup_ancestor in overlays
+            else:
+                is_overlay = lookup_ancestor.name.lower() in _pointer_overlay_names(pointer)
             if declared.is_absolute():
                 if _path_key(declared) != _path_key(lookup_ancestor) and not is_overlay:
                     return [], "index-unresolved"
@@ -2220,11 +2253,18 @@ def build_twin_index(directories, twin_config: dict | None = None) -> dict:
         by_name.setdefault(name, [])
         if str(d) not in by_name[name]:
             by_name[name].append(str(d))
-        # Exact paths only; names identify neither the origin nor a local review clone.
-        for overlay in locator.resolve_overlays(pointer) or ():
-            key = _path_key(overlay)
-            if str(d) not in by_clone_path.setdefault(key, []):
-                by_clone_path[key].append(str(d))
+        if locator.strict_overlays:
+            # Exact paths only; names identify neither the origin nor a local review clone.
+            for overlay in locator.resolve_overlays(pointer) or ():
+                key = _path_key(overlay)
+                if str(d) not in by_clone_path.setdefault(key, []):
+                    by_clone_path[key].append(str(d))
+        else:
+            # Without slot resolution: legacy behaviour, overlay repositories are indexed by name.
+            for overlay_name in _pointer_overlay_names(pointer):
+                by_name.setdefault(overlay_name, [])
+                if str(d) not in by_name[overlay_name]:
+                    by_name[overlay_name].append(str(d))
     result = {
         "schema": TWIN_INDEX_SCHEMA,
         "producer_host": host,
