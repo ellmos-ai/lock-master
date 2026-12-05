@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 import tempfile
+
+import pytest
 from pathlib import Path
 
 # The implementation lives under pure-locking/ in the repository and next to
@@ -1341,3 +1343,32 @@ def test_sha_pinned_source_clones_of_a_repo_scoped_clone_root_inherit_its_mirror
     subprocess.run(["git", "-C", str(foreign), "init", "-q"], check=True, capture_output=True)
     cfg_foreign = {**cfg, "clone_roots": [*cfg["clone_roots"], str(foreign_root)]}
     assert lock_utils.twin_dirs_for_path(foreign, cfg_foreign) == ([], "index-unresolved")
+
+
+@pytest.mark.parametrize("pointer_text", ["{broken", None])
+def test_source_clones_stay_fail_closed_when_the_mirror_pointer_is_unreadable(tmp_path, monkeypatch, pointer_text):
+    """Review of #84: with an unreadable (or non-string repo_id) pointer the main
+    clone reports "pointer-unreadable", but a SHA clone below the <owner>/<name>
+    clone root fell through to "index-unmapped", which the scan treats as free."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    main_clone = tmp_path / "services" / "demo-repo"
+    main_clone.mkdir(parents=True)
+    mirror = tmp_path / "onedrive" / "demo-repo"
+    mirror.mkdir(parents=True)
+    if pointer_text is None:
+        broken = json.loads(_pointer("demo-repo", main_clone, macos_clone=main_clone))
+        broken["repo_id"] = 5
+        pointer_text = json.dumps(broken)
+    (mirror / lock_utils.REPO_POINTER_NAME).write_text(pointer_text, encoding="utf-8")
+    (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+    set_root = tmp_path / "sources" / "ellmos-ai" / "demo-repo"
+    source = set_root / ("ab" * 20)
+    source.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(source), "init", "-q"], check=True, capture_output=True)
+    index_path = tmp_path / "TWIN-INDEX.json"
+    index_path.write_text(json.dumps(lock_utils.build_twin_index([main_clone, mirror])), encoding="utf-8")
+    cfg = {"clone_roots": [str(tmp_path / "services"), str(set_root)], "index_path": str(index_path)}
+
+    assert lock_utils.twin_dirs_for_path(main_clone, cfg) == ([], "pointer-unreadable")
+    assert lock_utils.twin_dirs_for_path(source, cfg) == ([], "pointer-unreadable")
