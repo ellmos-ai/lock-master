@@ -1298,3 +1298,46 @@ def test_legacy_overlay_name_does_not_make_a_foreign_hit_acceptable(tmp_path):
         _pointer("overlay-repo", tmp_path / "repos" / "elsewhere"), encoding="utf-8")
     Path(cfg["index_path"]).write_text(json.dumps(lock_utils.build_twin_index([mirror, other], cfg)), encoding="utf-8")
     assert lock_utils.twin_dirs_for_path(overlay_clone, cfg) == ([], "index-unresolved")
+
+
+def test_sha_pinned_source_clones_of_a_repo_scoped_clone_root_inherit_its_mirror(tmp_path, monkeypatch):
+    """BACH keeps immutable source clones at <root>/<owner>/<name>/<sha>/ and lists
+    <root>/<owner>/<name> as a clone root. Each SHA clone is a real Git root whose
+    name is not in the index; the mirror of <owner>/<name> must still cover it
+    (its locks apply), while a foreign repo_id or owner stays fail-closed."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    main_clone = tmp_path / "services" / "demo-repo"
+    main_clone.mkdir(parents=True)
+    mirror = tmp_path / "onedrive" / "demo-repo"
+    mirror.mkdir(parents=True)
+    (mirror / lock_utils.REPO_POINTER_NAME).write_text(
+        _pointer("demo-repo", main_clone, macos_clone=main_clone), encoding="utf-8")
+    (mirror / "LOCK.user.txt").write_text("lock on the mirror\n", encoding="utf-8")
+    set_root = tmp_path / "sources" / "ellmos-ai" / "demo-repo"
+    source = set_root / ("ab" * 20)
+    (source / "system").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(source), "init", "-q"], check=True, capture_output=True)
+    index_path = tmp_path / "TWIN-INDEX.json"
+    index_path.write_text(json.dumps(lock_utils.build_twin_index([main_clone, mirror])), encoding="utf-8")
+    cfg = {"clone_roots": [str(tmp_path / "services"), str(set_root)], "index_path": str(index_path)}
+
+    assert lock_utils.twin_dirs_for_path(source, cfg) == ([mirror], "ok")
+    dirs, status = lock_utils.twin_dirs_for_path(source / "system", cfg)
+    assert status == "ok" and dirs == [mirror, mirror / "system"]
+    assert lock_utils.active_locks(dirs[0]), "mirror lock invisible from the source clone"
+    # The main clone keeps its declared-path identity.
+    assert lock_utils.twin_dirs_for_path(main_clone, cfg) == ([mirror], "ok")
+
+    # A directory without its own Git boundary gets no clone-set inheritance.
+    loose = set_root / "not-a-clone"
+    loose.mkdir()
+    assert lock_utils.twin_dirs_for_path(loose, cfg)[1] != "ok"
+
+    # Same name, different owner: the pointer's repo_id does not match the root.
+    foreign_root = tmp_path / "sources" / "other-org" / "demo-repo"
+    foreign = foreign_root / ("cd" * 20)
+    foreign.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(foreign), "init", "-q"], check=True, capture_output=True)
+    cfg_foreign = {**cfg, "clone_roots": [*cfg["clone_roots"], str(foreign_root)]}
+    assert lock_utils.twin_dirs_for_path(foreign, cfg_foreign) == ([], "index-unresolved")

@@ -2030,6 +2030,14 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             *(by_path.get(_path_key(lookup_ancestor)) or []),
             *(by_name.get(lookup_ancestor.name) or []),
         ]))
+        # A clone root named <owner>/<name> holds several clones of exactly that
+        # repository (e.g. SHA-pinned source clones). Its direct Git children
+        # inherit the mirror whose pointer declares that repo_id; any other
+        # name hit still fails the identity check below.
+        clone_set_id = None
+        if not hits and git_root is not None and git_root.parent in clone_roots:
+            clone_set_id = f"{git_root.parent.parent.name}/{git_root.parent.name}".lower()
+            hits = list(by_name.get(git_root.parent.name) or [])
         if not hits:
             ancestor_key = _path_key(ancestor)
             root_name = ancestor.name.lower() if ancestor.parent in clone_roots else ""
@@ -2063,6 +2071,11 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
             if declared is None:
                 return [], ("pointer-dataless" if pointer is None and pointer_is_dataless(directory)
                             else "index-unresolved")
+            if clone_set_id is not None:
+                if str(pointer.get("repo_id") or "").strip().lower() != clone_set_id:
+                    return [], "index-unresolved"
+                valid_twins.append(directory)
+                continue
             if locator.strict_overlays:
                 overlays = locator.resolve_overlays(pointer)
                 if overlays is None:
