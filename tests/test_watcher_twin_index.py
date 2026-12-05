@@ -133,3 +133,21 @@ def test_a_root_that_goes_offline_between_two_real_scans_keeps_the_index(tmp_pat
     assert idx.read_bytes() == good and "one" in json.loads(good.decode("utf-8"))["by_repo_name"]
     assert "Twin-Index-Update fehlgeschlagen" in capsys.readouterr().err
     db.close()
+
+
+def test_the_walked_directories_keep_the_walk_order_of_the_manual_index_writer(tmp_path):
+    """A set would hand the twins over in hash order: different per process, and different from
+    `lock_scan.py --write-cache`. write_twin_index compares lists, so the index of a repository with several
+    twins would be rewritten on every watcher restart although nothing changed."""
+    import lock_scan
+    import scanner
+
+    ws = tmp_path / "ws"
+    for name in "abcdefghijklmnop":
+        (ws / name).mkdir(parents=True)
+    cfg = {"default_max_depth": 3, "shallow_depth": 2, "skip_dirs": [], "roots": [{"path": str(ws)}, {"path": str(ws)}]}
+    report: dict = {}
+    scanner.full_scan(cfg, root_budget_s=0, report=report)
+    expected = list(dict.fromkeys(lock_scan.iter_lock_dirs(cfg)))
+    assert len(expected) == 17, "negative control: the second, identical root adds no duplicates"
+    assert report["walked_dirs"] == expected
