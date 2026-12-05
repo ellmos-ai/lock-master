@@ -138,6 +138,7 @@ def full_scan(
 
     if report is not None:
         report["roots"] = root_reports
+        report["walked_dirs"] = list(seen)  # the twin index is built from exactly these (see lock_watcher)
     return results
 
 

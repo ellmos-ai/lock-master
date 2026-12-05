@@ -271,6 +271,7 @@ def _run_full_scan(db: storage.LockDB, cfg: dict, update_cache: bool) -> dict:
     started = _now_iso()
     report: dict = {}
     scan_results = scanner.full_scan(cfg, report=report)
+    walked_dirs = report.pop("walked_dirs", None)
     scanned_paths = {r["path"] for r in scan_results}
 
     stats = {
@@ -342,8 +343,24 @@ def _run_full_scan(db: storage.LockDB, cfg: dict, update_cache: bool) -> dict:
             cache_writer.generate_cache(db)
         except Exception as exc:
             print(f"[{_now_iso()}] Cache-Update fehlgeschlagen: {exc}", file=sys.stderr)
+        _refresh_twin_index(cfg, walked_dirs, report.get("roots", []))
 
     return stats
+
+
+def _refresh_twin_index(cfg: dict, walked_dirs: list | None, roots: list[dict]) -> None:
+    """Keep TWIN-INDEX.<host>.json current: every new REPO.pointer.json (Plan-D switch, mirror wave) must be
+    mapped, otherwise --check-dir stays fail-closed ("index-unmapped") for that repository.
+
+    Only after a COMPLETE walk: a root cut off by its time budget would drop that root's twins from the index.
+    write_twin_index writes only when the content changed (generated_at is ignored), so a quiet scan costs no write."""
+    if walked_dirs is None or any(r.get("timed_out") for r in roots):
+        return
+    try:
+        import lock_scan
+        lock_scan.write_twin_index(cfg, directories=walked_dirs)
+    except Exception as exc:
+        print(f"[{_now_iso()}] Twin-Index-Update fehlgeschlagen: {exc}", file=sys.stderr)
 
 
 def _run_quick_check(db: storage.LockDB) -> None:
