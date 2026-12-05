@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Watcher: keep the twin index current
+
+- After every complete full scan the watcher calls `lock_scan.write_twin_index` with the directories the scan walked. Before, only a manual `lock_scan.py --write-cache` wrote `TWIN-INDEX.<HOST>.json`, so each new `REPO.pointer.json` (Plan-D switch, mirror wave) stayed `index-unmapped` and failed closed until someone rebuilt the index. A scan with a root cut off by its time budget never writes the index (it would drop that root's twins); the write happens only when the content changed.
+
 ### Twin resolution: slot-bound mirrors and overlay clones stay backward compatible (T-20261201-466858762, T-20261201-126099333, T-20261201-232522448)
 
 - Identity-bound overlay resolution (`repo` + `branch` + inventory) applies only when `twin_resolution.slot_manifests` is
