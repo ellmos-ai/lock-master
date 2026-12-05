@@ -2,6 +2,8 @@
   "schema": "ellmos.module.v2",
   "id": "lock-master",
   "display_name": "lock-master",
+  "description": "Zero-dependency file locks for multiple agents: exclusive and team locks (LOCK files) with scopes, expiry, stale cleanup and an overview cache; works in cloud-synced folders.",
+  "description_i18n": {"de": "Dateisperren für mehrere Agenten ohne Abhängigkeiten: exklusive und Team-Sperren (LOCK-Dateien) mit Bereichen, Ablauf, Aufräumen und Übersicht; arbeitet auch in Cloud-Ordnern.", "en": "Zero-dependency file locks for multiple agents: exclusive and team locks (LOCK files) with scopes, expiry, stale cleanup and an overview cache; works in cloud-synced folders."},
   "category": "control",
   "kind": "protocol",
   "version": "1.11.0",
