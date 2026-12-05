@@ -698,7 +698,8 @@ def test_onedrive_mirror_with_legacy_git_is_indexed(tmp_path):
     clone = repos_root / "abc-hct"
     twin = onedrive_root / "research" / "abc" / "_github" / "abc-hct"
     clone.mkdir(parents=True)
-    (clone / ".git").mkdir()
+    # Echtes Git-Repo: der Aufloeser prueft die Git-Grenze (git_worktree_top_dir), ein leeres .git genuegt nicht.
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
     twin.mkdir(parents=True)
     (twin / ".git").mkdir()
     (twin / lock_utils.REPO_POINTER_NAME).write_text(_pointer("abc-hct", clone), encoding="utf-8")
