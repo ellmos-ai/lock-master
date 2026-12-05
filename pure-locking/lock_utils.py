@@ -2036,6 +2036,10 @@ def twin_dirs_for_path(path: Path, twin_config: dict | None):
         # name hit still fails the identity check below.
         clone_set_id = None
         if not hits and git_root is not None and git_root.parent in clone_roots:
+            # An unreadable pointer of that repository keeps the main clone
+            # fail-closed; its source clones must not fall through to "unmapped".
+            if git_root.parent.name in unreadable:
+                return [], "pointer-unreadable"
             clone_set_id = f"{git_root.parent.parent.name}/{git_root.parent.name}".lower()
             hits = list(by_name.get(git_root.parent.name) or [])
         if not hits:
