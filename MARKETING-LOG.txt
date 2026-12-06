@@ -1,7 +1,7 @@
 # MARKETING-LOG: lock-master
 Date: 2026-09-11
 Operator: Antigravity / Gemini (via GITHUBBOT Pfad B)
-Target Repo: ellmos-ai/lock-master
+Target Repo: open201miles/lock-master
 Canonical Path: C:\_Local_DEV\repos\lock-master
 Version: 1.6.3
 

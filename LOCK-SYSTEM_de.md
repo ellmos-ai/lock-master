@@ -1,6 +1,6 @@
 # LOCK-SYSTEM — Projekt-Sperren (Multi-Agenten-Koordination), systemweit
 
-> **Kanonisch ist diese Datei im Repo** `ellmos-ai/lock-master` als
+> **Kanonisch ist diese Datei im Repo** `open201miles/lock-master` als
 > `LOCK-SYSTEM_de.md`; die Fassung unter `<OneDrive>/_scripts/LOCK-SYSTEM.md` ist ihre
 > **Deploy-Kopie**. Änderungen gehören in den Klon und werden von dort deployt
 > (`tools/check_deployment.py <zielordner>` meldet Abweichung). Wer stattdessen die

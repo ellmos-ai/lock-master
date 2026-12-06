@@ -752,7 +752,7 @@ python lock_create.py <project> --team <HOST> --quarantine 120
 
 Exit code **3** = claim lost, own lock removed.
 
-Origin: the procedure comes from `ellmos-ai/system-auditor` (audit host lock,
+Origin: the procedure comes from `open201miles/system-auditor` (audit host lock,
 2026-08-15). There exclusion was *unwanted* — parallel audits are the product —
 which is why it moved here, where exclusion is the purpose.
 

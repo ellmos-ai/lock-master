@@ -1,6 +1,6 @@
 # Third-Party Licenses & Transparency Notice
 
-> **Project:** `ellmos-ai/lock-master`<br>
+> **Project:** `open201miles/lock-master`<br>
 > **Audited:** 2026-10-03<br>
 > **Repository License:** [MIT License](LICENSE)<br>
 > **Attribution Notice:** [NOTICE](NOTICE)<br>

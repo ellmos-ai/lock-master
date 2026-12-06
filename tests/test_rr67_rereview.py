@@ -207,7 +207,7 @@ def test_C1_daily_forms_pass_unlocked_and_under_an_own_lock(project, repos, own)
     c, w = clone.as_posix(), wt.as_posix()
     for cmd in (f"cd {c} && git push origin {sha}:refs/heads/b", f"git -C {c} push origin {sha}:refs/heads/b",
                 f"git -C {c} push origin {sha}:refs/heads/b 2>&1 | tail -3", f"git -C {w} push origin {sha}:refs/heads/b",
-                "gh pr merge 67 --repo ellmos-ai/lock-master --squash --delete-branch",
+                "gh pr merge 67 --repo open201miles/lock-master --squash --delete-branch",
                 'gh pr create --title "guard" --body "after git push the hook fails"',
                 f"git -C {c} worktree add ../wt2 {sha}", "git worktree add -b fix-push-x ../wt3 origin/main",
                 f"git -C {c} fetch -q origin", f"git -C {c} log --oneline -3"):

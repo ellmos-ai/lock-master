@@ -32,11 +32,11 @@ no agent or automation should modify it while a valid, non-expired lock exists.
 
 ## Related tools
 
-[COMA](https://github.com/ellmos-ai/coma) manages local job files and starts
+[COMA](https://github.com/open201miles/coma) manages local job files and starts
 agent processes or records their status through a file protocol. It does not
 limit the started processes' network access or operating system rights.
 
-[agent-ops-stack](https://github.com/ellmos-ai/agent-ops-stack): fetches this repository from its manifest and reports the declared `locking` role; follow this project's instructions for setup.
+[agent-ops-stack](https://github.com/open201miles/agent-ops-stack): fetches this repository from its manifest and reports the declared `locking` role; follow this project's instructions for setup.
 
 ## Search Phrases
 
