@@ -45,7 +45,7 @@
   "source_of_truth": {
     "type": "git-repository",
     "path": ".",
-    "repository": "https://github.com/ellmos-ai/lock-master"
+    "repository": "https://github.com/open201miles/lock-master"
   },
   "adapters": []
 }

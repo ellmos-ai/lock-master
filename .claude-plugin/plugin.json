@@ -6,8 +6,8 @@
     "name": "ellmos-ai"
   },
   "license": "MIT",
-  "homepage": "https://github.com/ellmos-ai/lock-master",
-  "repository": "https://github.com/ellmos-ai/lock-master",
+  "homepage": "https://github.com/open201miles/lock-master",
+  "repository": "https://github.com/open201miles/lock-master",
   "keywords": [
     "locks",
     "multi-agent",
@@ -18,7 +18,7 @@
     "kimi"
   ],
   "icon": "./assets/icon.png",
-  "documentationUrl": "https://github.com/ellmos-ai/lock-master#claude-code-plugin-ellmos-lock-master",
+  "documentationUrl": "https://github.com/open201miles/lock-master#claude-code-plugin-ellmos-lock-master",
   "supportUrl": "https://ellmos-ai.github.io/plugins.html#support",
   "privacyPolicyUrl": "https://ellmos-ai.github.io/plugins.html#privacy",
   "userConfig": {

@@ -36,7 +36,7 @@ def test_manifest_parity():
     for mpath in manifest_paths:
         assert mpath.is_file(), f"Expected manifest {mpath} to exist"
         data = json.loads(mpath.read_text(encoding="utf-8"))
-        assert data.get("source_of_truth", {}).get("repository") == "https://github.com/ellmos-ai/lock-master"
+        assert data.get("source_of_truth", {}).get("repository") == "https://github.com/open201miles/lock-master"
 
 
 def test_documentation_links_and_no_file_uris():
@@ -156,7 +156,7 @@ def test_pyproject_tooling_integrity():
     assert "Third-Party Licenses" in urls
     assert "Marketing Log" in urls
     assert "LLM Ready" in urls
-    assert urls.get("Notice") == "https://github.com/ellmos-ai/lock-master/blob/main/NOTICE"
+    assert urls.get("Notice") == "https://github.com/open201miles/lock-master/blob/main/NOTICE"
     assert urls.get("Parent Organization") == "https://github.com/ellmos-ai"
     assert urls.get("Umbrella Ecosystem") == "https://github.com/open-bricks"
 
@@ -334,7 +334,7 @@ def test_security_policy_bilingual_parity():
     assert "5 business days" in content or "5 Werktagen" in content
     assert "Local-First" in content or "local-first" in content.lower()
     assert "Zero-Egress" in content or "zero-egress" in content.lower()
-    assert "https://github.com/ellmos-ai/lock-master/security/advisories" in content
+    assert "https://github.com/open201miles/lock-master/security/advisories" in content
 
 
 def test_gitignore_hygiene():
@@ -900,7 +900,7 @@ def test_pyproject_contributing_url_and_norecursedirs():
         pyproject = tomllib.load(handle)
 
     urls = pyproject.get("project", {}) .get("urls", {})
-    assert urls.get("Contributing") == "https://github.com/ellmos-ai/lock-master/blob/main/CONTRIBUTING.md"
+    assert urls.get("Contributing") == "https://github.com/open201miles/lock-master/blob/main/CONTRIBUTING.md"
 
     norecurse = pyproject.get("tool", {}).get("pytest", {}).get("ini_options", {}).get("norecursedirs", [])
     for d in [".hypothesis", ".turbo", ".nyc_output", ".tox"]:

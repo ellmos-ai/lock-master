@@ -2,10 +2,10 @@
 
 # lock-master
 
-[![CI](https://github.com/ellmos-ai/lock-master/actions/workflows/tests.yml/badge.svg)](https://github.com/ellmos-ai/lock-master/actions/workflows/tests.yml)
+[![CI](https://github.com/open201miles/lock-master/actions/workflows/tests.yml/badge.svg)](https://github.com/open201miles/lock-master/actions/workflows/tests.yml)
 [![Tests](https://img.shields.io/badge/tests-513%20passed%20%7C%20100%25%20green-brightgreen.svg)](#running-tests)
 [![Python 3.10 | 3.11 | 3.12 | 3.13](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/downloads/)
-[![Platform: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](https://github.com/ellmos-ai/lock-master)
+[![Platform: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](https://github.com/open201miles/lock-master)
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Privacy: Zero-Egress](https://img.shields.io/badge/privacy-100%25%20Offline%20%7C%20Zero--Egress-success.svg)](SECURITY.md)
 [![Security: Local-First](https://img.shields.io/badge/security-Local--First%20%7C%20Zero--Dependency-blue.svg)](SECURITY.md)
@@ -19,7 +19,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Contributing: Welcome](https://img.shields.io/badge/Contributing-Welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![LLM Indexing](https://img.shields.io/badge/llms.txt-indexed-purple.svg)](llms.txt)
-[![Verified](https://img.shields.io/badge/Verified-2026--10--03-brightgreen.svg)](https://github.com/ellmos-ai/lock-master)
+[![Verified](https://img.shields.io/badge/Verified-2026--10--03-brightgreen.svg)](https://github.com/open201miles/lock-master)
 [![ellmos-ai](https://img.shields.io/badge/Ecosystem-ellmos--ai-blue.svg)](https://github.com/ellmos-ai)
 [![open-bricks](https://img.shields.io/badge/Umbrella-open--bricks-orange.svg)](https://github.com/open-bricks)
 
@@ -422,7 +422,7 @@ move nothing).
 Install from the ellmos marketplace:
 
 ```
-/plugin marketplace add ellmos-ai/ellmos-plugins
+/plugin marketplace add open201miles/201miles-plugins
 /plugin install ellmos-lock-master@ellmos
 ```
 
@@ -743,23 +743,23 @@ For the complete Level 1 Software Bill of Materials (SBOM), audited dependency m
 
 | Sibling Tool | Organization | Role & Capabilities |
 |:---|:---|:---|
-| [ticket-master](https://github.com/ellmos-ai/ticket-master) | ellmos-ai | Autonomous ticket routing and task dispatching triage console |
-| [agent-ops-stack](https://github.com/ellmos-ai/agent-ops-stack) | ellmos-ai | Fetches this repository from its manifest and reports the declared `locking` role; follow this project's instructions for setup. |
-| [clutch](https://github.com/ellmos-ai/clutch) | ellmos-ai | Adaptive multi-model LLM router & agent execution gear |
-| [coma](https://github.com/ellmos-ai/coma) | ellmos-ai | Manages local job files and starts agent processes or records their status through a file protocol; it does not limit those processes' network access or operating system rights |
+| [ticket-master](https://github.com/open201miles/ticket-master) | ellmos-ai | Autonomous ticket routing and task dispatching triage console |
+| [agent-ops-stack](https://github.com/open201miles/agent-ops-stack) | ellmos-ai | Fetches this repository from its manifest and reports the declared `locking` role; follow this project's instructions for setup. |
+| [clutch](https://github.com/open201miles/clutch) | ellmos-ai | Adaptive multi-model LLM router & agent execution gear |
+| [coma](https://github.com/open201miles/coma) | ellmos-ai | Manages local job files and starts agent processes or records their status through a file protocol; it does not limit those processes' network access or operating system rights |
 | [swarm-ai](https://github.com/ellmos-ai/swarm-ai) | ellmos-ai | Swarm intelligence and autonomous agent consensus engine |
-| [gardener](https://github.com/ellmos-ai/gardener) | ellmos-ai | Local-first autonomous session and context memory engine |
-| [system-gap-master](https://github.com/ellmos-ai/system-gap-master) | ellmos-ai | Serverless multi-agent workspace synchronization & reconciliation |
-| [system-explorer](https://github.com/ellmos-ai/system-explorer) | ellmos-ai | Evidence-based function resolution & component drift auditor |
-| [open-compute-mcp](https://github.com/ellmos-ai/open-compute-mcp) | ellmos-ai | Safe operator interaction, signal overlay & MCP computing bridge |
-| [ellmos-filecommander-mcp](https://github.com/ellmos-ai/ellmos-filecommander-mcp) | ellmos-ai | High-performance filesystem & workspace operations MCP server |
-| [ellmos-codecommander-mcp](https://github.com/ellmos-ai/ellmos-codecommander-mcp) | ellmos-ai | Semantic code analysis, AST inspection & refactoring MCP server |
-| [n8n-manager-mcp](https://github.com/ellmos-ai/n8n-manager-mcp) | ellmos-ai | Safety-gated n8n workflow management & automation orchestrator |
-| [prompt-evidence-collector](https://github.com/ellmos-ai/prompt-evidence-collector) | ellmos-ai | Audit-ready LLM interaction capture & cryptographic evidence store |
-| [policy-registry](https://github.com/ellmos-ai/policy-registry) | ellmos-ai | Unified agent permission and policy management engine |
-| [sqlite-transit-sync](https://github.com/ellmos-ai/sqlite-transit-sync) | ellmos-ai | Multi-agent state synchronization via SQLite WAL journals |
-| [workflowhooker](https://github.com/ellmos-ai/workflowhooker) | ellmos-ai | Event hooks and agent workflow automation triggers |
-| [memoryhooker](https://github.com/ellmos-ai/memoryhooker) | ellmos-ai | Transparent SQLite/FTS5 working memory capture for agents |
+| [gardener](https://github.com/open201miles/gardener) | ellmos-ai | Local-first autonomous session and context memory engine |
+| [system-gap-master](https://github.com/open201miles/system-gap-master) | ellmos-ai | Serverless multi-agent workspace synchronization & reconciliation |
+| [system-explorer](https://github.com/open201miles/system-explorer) | ellmos-ai | Evidence-based function resolution & component drift auditor |
+| [open-compute-mcp](https://github.com/open201miles/open-compute-mcp) | ellmos-ai | Safe operator interaction, signal overlay & MCP computing bridge |
+| [ellmos-filecommander-mcp](https://github.com/open201miles/filecommander-mcp) | ellmos-ai | High-performance filesystem & workspace operations MCP server |
+| [ellmos-codecommander-mcp](https://github.com/open201miles/codecommander-mcp) | ellmos-ai | Semantic code analysis, AST inspection & refactoring MCP server |
+| [n8n-manager-mcp](https://github.com/open201miles/n8n-manager-mcp) | ellmos-ai | Safety-gated n8n workflow management & automation orchestrator |
+| [prompt-evidence-collector](https://github.com/open201miles/prompt-evidence-collector) | ellmos-ai | Audit-ready LLM interaction capture & cryptographic evidence store |
+| [policy-registry](https://github.com/open201miles/policy-registry) | ellmos-ai | Unified agent permission and policy management engine |
+| [sqlite-transit-sync](https://github.com/open201miles/sqlite-transit-sync) | ellmos-ai | Multi-agent state synchronization via SQLite WAL journals |
+| [workflowhooker](https://github.com/open201miles/workflowhooker) | ellmos-ai | Event hooks and agent workflow automation triggers |
+| [memoryhooker](https://github.com/open201miles/memoryhooker) | ellmos-ai | Transparent SQLite/FTS5 working memory capture for agents |
 | [DevCenter](https://github.com/dev-bricks/DevCenter) | dev-bricks | Developer control plane, repository dashboard & environment manager |
 | [CodeBox](https://github.com/dev-bricks/CodeBox) | dev-bricks | Polyglot code snippet manager & developer workbench |
 | [safe-start-for-codex](https://github.com/dev-bricks/safe-start-for-codex) | dev-bricks | Safe starter and permission isolator for Codex CLI sessions |
